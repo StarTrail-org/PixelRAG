@@ -27,7 +27,14 @@ logger = logging.getLogger(__name__)
 
 
 def _fetch_links(url: str, timeout: int = 10) -> list[str]:
-    """Fetch a page and extract all href links, resolved to absolute URLs."""
+    """Fetch a page and extract all href links, resolved to absolute URLs.
+
+    Returns [] both for a page with no links and for a page that could not be
+    read, so the failure is logged here — it is the only place that knows the
+    cause. Not raised: the renderer is Chrome, not urllib, so a page urllib is
+    refused (403 on the User-Agent below, say) may still render and be worth
+    indexing. Only link discovery is lost, and the crawl stays useful.
+    """
     import urllib.request
 
     try:
@@ -40,7 +47,11 @@ def _fetch_links(url: str, timeout: int = 10) -> list[str]:
             # A crawled "/docs" is usually redirected to "/docs/", which changes
             # what "intro.html" points to.
             base = resp.geturl()
-    except Exception:
+    except Exception as e:
+        # Unresolvable host, refused connection, TLS failure, timeout, HTTP
+        # error, a start_url with no scheme ("unknown url type"): without this
+        # an unreachable site is indistinguishable from a one-page site.
+        logger.warning("Could not read links from %s: %s", url, e)
         return []
 
     # Simple regex link extraction (no dependency on bs4/lxml)
