@@ -1,6 +1,9 @@
 """Tests for the crawl source adapter (PR #105)."""
 
+import functools
+import http.server
 import sys
+import threading
 from pathlib import Path
 from unittest.mock import patch
 
@@ -8,6 +11,45 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).parents[1] / "index" / "src"))
 from pixelrag_index.sources.crawl import CrawlSource
+
+
+class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
+def test_crawl_resolves_relative_links_against_the_redirected_page(tmp_path):
+    """Relative links resolve against the page's final URL, as in a browser.
+
+    The crawler fetches "/docs/" as "/docs", and the server redirects it back to
+    "/docs/", so "intro.html" there is "/docs/intro.html", not "/intro.html".
+    """
+    (tmp_path / "docs" / "guide").mkdir(parents=True)
+    (tmp_path / "docs" / "index.html").write_text(
+        '<a href="intro.html">Intro</a> <a href="guide/">Guide</a>'
+    )
+    (tmp_path / "docs" / "intro.html").write_text("intro")
+    (tmp_path / "docs" / "guide" / "index.html").write_text(
+        '<a href="setup.html">Setup</a>'
+    )
+    (tmp_path / "docs" / "guide" / "setup.html").write_text("setup")
+
+    handler = functools.partial(_QuietHandler, directory=str(tmp_path))
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        base = f"http://127.0.0.1:{server.server_port}"
+        urls = [doc.url for doc in CrawlSource(start_url=f"{base}/docs/", max_pages=10)]
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    assert urls == [
+        f"{base}/docs",
+        f"{base}/docs/intro.html",
+        f"{base}/docs/guide",
+        f"{base}/docs/guide/setup.html",
+    ]
 
 
 def _mock_links(url):

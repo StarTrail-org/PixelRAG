@@ -27,7 +27,7 @@ logger = logging.getLogger(__name__)
 
 
 def _fetch_links(url: str, timeout: int = 10) -> list[str]:
-    """Fetch a page and extract all href links."""
+    """Fetch a page and extract all href links, resolved to absolute URLs."""
     import urllib.request
 
     try:
@@ -36,11 +36,16 @@ def _fetch_links(url: str, timeout: int = 10) -> list[str]:
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             html = resp.read().decode("utf-8", errors="replace")
+            # Relative links are relative to the page's final URL, as in a browser.
+            # A crawled "/docs" is usually redirected to "/docs/", which changes
+            # what "intro.html" points to.
+            base = resp.geturl()
     except Exception:
         return []
 
     # Simple regex link extraction (no dependency on bs4/lxml)
-    return re.findall(r'href=["\']([^"\']+)["\']', html)
+    hrefs = re.findall(r'href=["\']([^"\']+)["\']', html)
+    return [urljoin(base, href) for href in hrefs]
 
 
 class CrawlSource(Source):
