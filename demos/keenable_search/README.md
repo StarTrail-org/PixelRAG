@@ -32,9 +32,13 @@ Use a separate output directory for each search manifest you want to retain.
 Each screenshot capture uses a fresh subdirectory under `output/tiles/`, so a
 new manifest cannot pick up tiles left over from an earlier page.
 
-Results with non-HTTP(S) schemes, embedded credentials, `localhost`, or loopback,
-private and link-local IP hosts are skipped before anything is fetched or
-rendered. Screenshot paths are recorded in `results.json`. These are inputs for
+Results with non-HTTP(S) schemes, embedded credentials, `localhost`, or IP hosts
+that are not globally routable (in any spelling, such as `127.1` or `0x7f000001`)
+are skipped. Right before a fetch or a render, each host is resolved and every
+address it resolves to must be global; before a render, redirects are followed
+one hop at a time under the same check, and Chrome gets the final URL. Chrome
+still resolves names again and loads subresources and script redirects on its
+own, so render untrusted pages behind an egress firewall. Screenshot paths are recorded in `results.json`. These are inputs for
 visual inspection or the existing chunk/embed/index pipeline; this demo does not
 build an index or generate answers. Search and text fetching work without Chrome.
 Some sites block screenshot access or require login. Page content, snippets and

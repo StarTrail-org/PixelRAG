@@ -22,6 +22,34 @@ SEARCH = {
 }
 
 
+PUBLIC = "93.184.215.14"
+
+
+@pytest.fixture(autouse=True)
+def resolver(monkeypatch):
+    """Fixture DNS: names resolve to a public address unless a test maps them."""
+    answers = {}
+
+    async def resolve(hostname):
+        if hostname in answers:
+            return answers[hostname]
+        return [hostname] if run.ip_literal(hostname) else [PUBLIC]
+
+    monkeypatch.setattr(run, "resolve", resolve)
+    return answers
+
+
+def pages(routes):
+    """A page client whose responses come from {url: (status, location)}."""
+
+    def respond(request):
+        status, location = routes[str(request.url)]
+        headers = {"location": location} if location else {}
+        return httpx.Response(status, headers=headers)
+
+    return lambda: httpx.AsyncClient(transport=httpx.MockTransport(respond))
+
+
 def mcp_fixture(requests, structured, fetch_error=False):
     """Answer MCP JSON-RPC like the server, in text JSON or structured form."""
 
@@ -166,8 +194,67 @@ def test_selection_and_errors():
         )
 
 
+@pytest.mark.parametrize(
+    "host", ["127.1", "2130706433", "0x7f000001", "0177.0.0.1", "10.1", "::1"]
+)
+def test_alternate_ip_spellings_are_rejected(host):
+    assert not run.public_host(host)
+    assert run.select_results({"results": [{"url": f"http://{host}/"}]}, 1) == []
+
+
+def test_private_dns_answers_are_rejected(resolver):
+    resolver["intranet.example"] = ["10.0.0.7"]
+    resolver["mixed.example"] = [PUBLIC, "127.0.0.1"]
+    resolver["empty.example"] = []
+    assert asyncio.run(run.resolves_public("example.org"))
+    for host in ["intranet.example", "mixed.example", "empty.example", "127.1"]:
+        assert not asyncio.run(run.resolves_public(host)), host
+
+
+def test_private_dns_answer_is_not_fetched(monkeypatch, resolver):
+    resolver["docs.python.org"] = ["127.0.0.1"]
+    data, requests = run_search(monkeypatch)
+    assert "public address" in data["fetch"][0]["error"]
+    assert not any(b"fetch_page_content" in (r.content or b"") for r in requests)
+
+
+def test_redirects_are_checked_hop_by_hop(monkeypatch, resolver):
+    resolver["internal.example"] = ["192.168.1.10"]
+    routes = {
+        "https://a.example/": (301, "https://b.example/next"),
+        "https://b.example/next": (302, "/final"),
+        "https://b.example/final": (200, None),
+        "https://c.example/": (302, "http://127.1/admin"),
+        "https://d.example/": (307, "http://internal.example/"),
+        "https://loop.example/": (302, "https://loop.example/"),
+        "https://blocked.example/": (403, None),
+    }
+    monkeypatch.setattr(run, "page_client", pages(routes))
+    urls = [
+        "https://a.example/",
+        "https://c.example/",
+        "https://d.example/",
+        "https://loop.example/",
+        "https://blocked.example/",
+    ]
+    assert asyncio.run(run.public_urls(urls)) == ["https://b.example/final"]
+
+
+def test_render_refuses_when_nothing_is_public(monkeypatch, tmp_path):
+    from pixelrag_render import render
+
+    routes = {"https://c.example/": (302, "http://0x7f000001/")}
+    monkeypatch.setattr(run, "page_client", pages(routes))
+    monkeypatch.setattr(render, "render_urls", lambda *a, **k: pytest.fail("rendered"))
+    with pytest.raises(RuntimeError, match="public address"):
+        run.render_pages([{"url": "https://c.example/"}], tmp_path)
+
+
 def test_public_renderer_handoff(monkeypatch, tmp_path):
     from pixelrag_render import render
+
+    routes = {"https://docs.python.org/3/": (200, None)}
+    monkeypatch.setattr(run, "page_client", pages(routes))
 
     captures = []
 

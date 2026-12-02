@@ -5,6 +5,7 @@ import asyncio
 import ipaddress
 import json
 import os
+import socket
 import uuid
 from datetime import timedelta
 from pathlib import Path
@@ -18,6 +19,7 @@ MCP_URL = "https://api.keenable.ai/mcp"
 APP_TITLE = "PixelRAG"
 USER_AGENT = "PixelRAG/keenable-search-demo (https://github.com/StarTrail-org/PixelRAG)"
 FETCH_MAX_CHARS = 5000
+MAX_REDIRECTS = 5
 
 
 def request_headers() -> dict:
@@ -46,15 +48,98 @@ def tool_data(result) -> dict:
     raise RuntimeError("Keenable MCP returned no JSON result")
 
 
+def global_address(address: str) -> bool:
+    """True for a globally routable IP address, in any spelling the resolver accepts."""
+    try:
+        return ipaddress.ip_address(address.split("%", 1)[0]).is_global
+    except ValueError:
+        pass
+    try:  # IPv4 shorthands such as 127.1, 2130706433 or 0x7f000001
+        return ipaddress.ip_address(socket.inet_aton(address)).is_global
+    except OSError:
+        return False
+
+
+def ip_literal(hostname: str) -> bool:
+    """True if the host is an IP address in any spelling, not a DNS name."""
+    try:
+        ipaddress.ip_address(hostname.split("%", 1)[0])
+        return True
+    except ValueError:
+        pass
+    try:
+        socket.inet_aton(hostname)
+        return True
+    except OSError:
+        return False
+
+
 def public_host(hostname: str) -> bool:
     """Reject localhost and loopback, private, link-local or reserved IP hosts."""
     hostname = hostname.rstrip(".").lower()
     if hostname == "localhost" or hostname.endswith(".localhost"):
         return False
+    if ip_literal(hostname):
+        return global_address(hostname)
+    return True  # a DNS name: resolves_public checks where it points
+
+
+async def resolve(hostname: str) -> list[str]:
+    """The addresses the system resolver returns for a host."""
+    infos = await asyncio.get_running_loop().getaddrinfo(
+        hostname, None, type=socket.SOCK_STREAM
+    )
+    return [info[4][0] for info in infos]
+
+
+async def resolves_public(hostname: str) -> bool:
+    """A host is public only if every address it resolves to is global."""
+    if not public_host(hostname):
+        return False
     try:
-        return ipaddress.ip_address(hostname).is_global
-    except ValueError:
-        return True
+        addresses = await resolve(hostname)
+    except OSError:
+        return False
+    return bool(addresses) and all(global_address(a) for a in addresses)
+
+
+def page_client() -> httpx.AsyncClient:
+    """Plain client for checking redirects: no Keenable headers go to other sites."""
+    return httpx.AsyncClient(headers={"User-Agent": USER_AGENT}, timeout=20)
+
+
+async def public_final_url(client: httpx.AsyncClient, url: str) -> str | None:
+    """Follow redirects one hop at a time, checking where each hop resolves.
+
+    Returns the URL that answers 2xx, or None if any hop is not a public HTTP(S)
+    address, the chain is too long, or the page errors or is unreachable.
+    """
+    for _ in range(MAX_REDIRECTS + 1):
+        parsed = urlsplit(url)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname:
+            return None
+        if parsed.username or parsed.password:
+            return None
+        if not await resolves_public(parsed.hostname):
+            return None
+        try:
+            async with client.stream("GET", url) as response:
+                if not response.is_redirect:
+                    return url if response.is_success else None
+                location = response.headers.get("location")
+                url = str(response.url.join(location)) if location else ""
+        except httpx.HTTPError:
+            return None
+        if not url:
+            return None
+    return None
+
+
+async def public_urls(urls: list[str]) -> list[str]:
+    """The final URL of each page whose whole redirect chain stays public."""
+    async with page_client() as client:
+        finals = [await public_final_url(client, url) for url in urls]
+    return [url for url in finals if url]
 
 
 def select_results(data: dict, limit: int) -> list[dict]:
@@ -114,6 +199,15 @@ async def search_pages(query: str, limit: int, fetch: bool) -> dict:
                 if fetch:
                     fetched = []
                     for result in selected:
+                        host = urlsplit(result["url"]).hostname
+                        if not await resolves_public(host):
+                            fetched.append(
+                                {
+                                    "url": result["url"],
+                                    "error": "host does not resolve to a public address",
+                                }
+                            )
+                            continue
                         try:
                             page = tool_data(
                                 await session.call_tool(
@@ -138,13 +232,20 @@ async def search_pages(query: str, limit: int, fetch: bool) -> dict:
 
 
 def render_pages(results: list[dict], output: Path) -> list[str]:
-    """Feed selected URLs into PixelRAG's public renderer."""
+    """Feed selected URLs into PixelRAG's public renderer.
+
+    Right before the handoff, each URL's redirect chain is followed and every hop
+    must resolve to public addresses; the renderer gets the final URLs.
+    """
     from pixelrag_render.render import render_urls
 
+    urls = asyncio.run(public_urls([result["url"] for result in results]))
+    if not urls:
+        raise RuntimeError("No selected page resolves to a public address")
     directories = render_urls(
-        [result["url"] for result in results],
+        urls,
         output / "tiles" / uuid.uuid4().hex,
-        stems=[f"page-{i:02d}" for i in range(len(results))],
+        stems=[f"page-{i:02d}" for i in range(len(urls))],
         workers=1,
         wait_network_idle=True,
     )
