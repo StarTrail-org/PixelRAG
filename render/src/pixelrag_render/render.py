@@ -320,7 +320,9 @@ def main() -> None:
     urls = []
     files = []
     for inp in args.inputs:
-        if inp.lower().endswith(".txt"):
+        if inp.startswith(("http://", "https://")):
+            urls.append(inp)
+        elif inp.lower().endswith(".txt"):
             try:
                 with open(inp, encoding="utf-8") as f:
                     for line in f:
@@ -329,8 +331,6 @@ def main() -> None:
                             urls.append(url)
             except FileNotFoundError:
                 parser.error(f"URL file not found: {inp}")
-        elif inp.startswith("http://") or inp.startswith("https://"):
-            urls.append(inp)
         else:
             files.append(Path(inp))
 
