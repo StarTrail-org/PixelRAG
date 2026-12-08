@@ -96,6 +96,26 @@ def test_no_decompressor_gives_the_install_hint(install_dir, monkeypatch):
         chrome.install_chrome(version="0.0.0-test")
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="zstandard is a Linux dependency")
+def test_installs_with_real_zstandard_when_zstd_cannot_run(install_dir, monkeypatch):
+    # No stub here: pixelrag depends on zstandard on Linux, so an install
+    # without a working zstd CLI still unpacks a real .tar.zst.
+    import zstandard
+
+    archive = zstandard.ZstdCompressor().compress(_headless_shell_tar())
+
+    def download(url, filename, reporthook=None):
+        with open(filename, "wb") as f:
+            f.write(archive)
+        return filename, None
+
+    monkeypatch.setattr(urllib.request, "urlretrieve", download)
+
+    binary = chrome.install_chrome(version="0.0.0-test")
+
+    assert binary.read_bytes() == b"#!/bin/sh\n"
+
+
 # The archive is extracted into INSTALL_DIR, so a member must not be able to
 # write outside it: neither by a "../" name nor through a symlink.
 

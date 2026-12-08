@@ -27,6 +27,7 @@ dependencies = [
     "numpy>=1.26.0",
     "pyyaml>=6.0",
     "tqdm>=4.60.0",
+    "zstandard>=0.23.0; sys_platform == 'linux'",
 ]
 
 [project.optional-dependencies]
