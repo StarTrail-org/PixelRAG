@@ -216,6 +216,7 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
         import html as html_mod
         import re
         import tempfile
+        from urllib.parse import unquote
 
         import markdown as md_lib
 
@@ -247,7 +248,10 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
                 attr, quote, url = m.group(1), m.group(2), m.group(3)
                 if url.startswith(("http://", "https://", "file://", "data:", "#")):
                     return m.group(0)
-                resolved = (Path(base_dir) / url).resolve()
+                # The attribute holds a URL, not a file name: decode HTML entities
+                # and percent-escapes ("my%20chart.png") to get the file's name.
+                path = unquote(html_mod.unescape(url))
+                resolved = (Path(base_dir) / path).resolve()
                 return f"{attr}={quote}{resolved.as_uri()}{quote}"
 
             return re.sub(r'(src|href)=(["\'])([^"\']+)\2', _repl, html_str)
