@@ -59,12 +59,19 @@ def setup_driver(window_width=1024, window_height=2000, device_scale_factor=1):
     options.add_argument("--headless=new")
     options.add_argument("--disable-gpu")
     options.add_argument(f"--window-size={window_width},{window_height}")
-    for arg in sandbox_args():
+    # sandbox_args() returns nothing when the sandbox should stay on, so the flags
+    # that only make sense alongside --no-sandbox are gated on its decision.
+    # Adding them unconditionally disabled the setuid sandbox helper even in the
+    # non-root case that #135 hardened, and --no-zygote is documented as requiring
+    # --no-sandbox.
+    no_sandbox_args = sandbox_args()
+    for arg in no_sandbox_args:
         options.add_argument(arg)
     options.add_argument("--disable-dev-shm-usage")
     options.add_argument("--disable-extensions")
-    options.add_argument("--disable-setuid-sandbox")
-    options.add_argument("--no-zygote")
+    if no_sandbox_args:
+        options.add_argument("--disable-setuid-sandbox")
+        options.add_argument("--no-zygote")
     options.add_argument("--remote-debugging-port=0")
     options.add_argument(
         "--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
