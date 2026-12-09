@@ -511,11 +511,11 @@ class LLMClient:
         )
         if (
             self.is_direct_minimax
-            and _minimax_key(model) == "minimax-m3.1-flash"
+            and _minimax_key(model) in {"minimax-m4", "minimax-m3.1-flash"}
             and enable_thinking is False
         ):
             raise ValueError(
-                "MiniMax-M3.1-Flash requires adaptive thinking; omit --no-think."
+                f"{model} requires adaptive thinking; omit --no-think."
             )
         print(f"context length model: {max_context_tokens}")
 
