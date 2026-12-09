@@ -514,9 +514,7 @@ class LLMClient:
             and _minimax_key(model) in {"minimax-m4", "minimax-m3.1-flash"}
             and enable_thinking is False
         ):
-            raise ValueError(
-                f"{model} requires adaptive thinking; omit --no-think."
-            )
+            raise ValueError(f"{model} requires adaptive thinking; omit --no-think.")
         print(f"context length model: {max_context_tokens}")
 
         # LiteLLM routes every provider through one SDK call using a
