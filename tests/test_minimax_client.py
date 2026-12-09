@@ -96,6 +96,7 @@ async def generate_and_close(client, messages):
     [
         "MiniMax-M3.1-Flash",
         "MiniMax/MiniMax-M3.1-Flash",
+        "MiniMax/MiniMax-M4",
         "MiniMax-M3",
         "MiniMax-M2.7",
     ],
@@ -174,9 +175,10 @@ def test_minimax_explicit_thinking(captured_requests, model, thinking, expected)
     assert "chat_template_kwargs" not in payload
 
 
-def test_flash_rejects_disabled_thinking_before_request(captured_requests):
+@pytest.mark.parametrize("model", ["MiniMax-M4", "MiniMax-M3.1-Flash"])
+def test_model_rejects_disabled_thinking_before_request(captured_requests, model):
     with pytest.raises(ValueError, match="requires adaptive thinking"):
-        reader("MiniMax-M3.1-Flash", enable_thinking=False)
+        reader(model, enable_thinking=False)
     assert captured_requests == []
 
 

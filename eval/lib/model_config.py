@@ -7,6 +7,7 @@ import os
 from typing import Any, Dict
 
 MINIMAX_MODELS = {
+    "minimax-m4": "MiniMax-M4",
     "minimax-m3.1-flash": "MiniMax-M3.1-Flash",
     "minimax-m3": "MiniMax-M3",
 }
@@ -15,6 +16,20 @@ MINIMAX_MODELS = {
 MINIMAX_LEGACY_MODELS = {"minimax-m2.7": "MiniMax-M2.7"}
 
 MINIMAX_MODEL_METADATA = {
+    "minimax-m4": {
+        "context_window": 1_000_000,
+        "max_output_tokens": 262_144,
+        "pricing_usd_per_million_tokens": {
+            "input": 0.80,
+            "output": 3.10,
+            "cache_read": 0.05,
+            "cache_write": None,
+        },
+        "input_modalities": ["text", "image", "video"],
+        "thinking": ["adaptive"],
+        "reasoning_effort": ["low", "medium", "high", "xhigh", "max"],
+        "default_reasoning_effort": "max",
+    },
     "minimax-m3.1-flash": {
         "context_window": 1_000_000,
         "max_output_tokens": 524_288,
