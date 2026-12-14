@@ -14,6 +14,7 @@ import pytest
 faiss = pytest.importorskip("faiss")
 sys.path.insert(0, "embed/src")
 from pixelrag_embed.index import build_ivf
+from pixelrag_embed.index import test_search as run_search
 
 
 def _write_shard(emb_dir, n=1024, dim=32):
@@ -69,3 +70,18 @@ def test_default_stays_ivfflat(tmp_path):
     build_ivf(str(emb_dir), str(out), nlist=8)
     index = faiss.read_index(str(out / "index.faiss"))
     assert isinstance(index, faiss.IndexIVFFlat)
+
+
+@pytest.mark.parametrize("pq_m", [0, 8])
+def test_search_without_direct_map(tmp_path, capsys, pq_m):
+    emb_dir = tmp_path / "emb"
+    emb_dir.mkdir()
+    _write_shard(emb_dir)
+    out = tmp_path / "out"
+
+    build_ivf(str(emb_dir), str(out), nlist=8, nprobe=8, pq_m=pq_m, pq_nbits=4)
+    run_search(str(out), nprobe=8, k=3)
+
+    stdout = capsys.readouterr().out
+    assert "Top-3 results" in stdout
+    assert "1. row=0," in stdout
