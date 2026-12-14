@@ -1,0 +1,48 @@
+"""Relative links in .md files are URLs, so they must be decoded before use."""
+
+import sys
+import types
+from pathlib import Path
+from urllib.parse import urlparse
+from urllib.request import url2pathname
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).parents[1] / "index" / "src"))
+from pixelrag_index import pipelines
+
+
+@pytest.mark.parametrize(
+    "src, filename",
+    [
+        ("my%20chart.png", "my chart.png"),
+        ("caf%C3%A9.png", "café.png"),
+        # python-markdown writes "&" in a link as "&amp;"
+        ("R&amp;D.png", "R&D.png"),
+    ],
+)
+def test_encoded_relative_src_points_at_the_file(tmp_path, monkeypatch, src, filename):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    # Raw HTML passes through markdown unchanged; `markdown` is not in the dev extra.
+    (docs / "page.md").write_text(f'<img src="{src}">')
+    monkeypatch.setitem(
+        sys.modules, "markdown", types.SimpleNamespace(markdown=lambda t, **_: t)
+    )
+
+    pages = []
+
+    def fake_render_urls(urls, *args, **kwargs):
+        pages.extend(Path(url2pathname(urlparse(u).path)).read_text() for u in urls)
+
+    monkeypatch.setattr("pixelrag_render.render.render_urls", fake_render_urls)
+    monkeypatch.setattr(pipelines.subprocess, "run", lambda *a, **k: None)
+
+    pipelines.build(
+        {
+            "source": {"type": "local", "path": str(docs)},
+            "output": str(tmp_path / "index"),
+        }
+    )
+
+    assert f'<img src="{(docs / filename).resolve().as_uri()}">' in pages[0]
