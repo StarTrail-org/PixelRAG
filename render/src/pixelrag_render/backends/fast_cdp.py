@@ -246,6 +246,8 @@ class _Conn:
                             remaining.append((fut, filter_fn))
                     self._event_listeners[method] = remaining
         except Exception:
+            pass
+        finally:
             exc = ConnectionError("WebSocket receive loop ended")
             for fut in self._pending.values():
                 if not fut.done():
@@ -254,6 +256,8 @@ class _Conn:
                 for fut, _ in listeners:
                     if not fut.done():
                         fut.set_exception(exc)
+            self._pending.clear()
+            self._event_listeners.clear()
 
     async def cdp(self, method: str, params: dict | None = None) -> dict:
         self._ensure_recv()
@@ -265,7 +269,11 @@ class _Conn:
         loop = asyncio.get_event_loop()
         fut: asyncio.Future = loop.create_future()
         self._pending[mid] = fut
-        await self._ws.send(json.dumps(msg))
+        try:
+            await self._ws.send(json.dumps(msg))
+        except BaseException:
+            self._pending.pop(mid, None)
+            raise
         return await asyncio.wait_for(fut, timeout=180)
 
     async def wait_for_event(
