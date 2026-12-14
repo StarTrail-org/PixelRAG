@@ -15,7 +15,7 @@ import urllib.error
 import urllib.request
 
 import pytest
-from pixelrag_index.sources.crawl import CrawlSource, _fetch_links
+from pixelrag_index.sources.crawl import CrawlSource, _fetch_links, _safe_url
 
 START = "https://unreachable.invalid/"
 
@@ -83,3 +83,50 @@ def test_start_url_without_a_scheme_reports_the_cause(caplog):
         source = CrawlSource(start_url="example.com", max_pages=50)
     assert source.domain == ""
     assert "unknown url type" in caplog.text
+
+
+# --- the warning must not carry credentials into the build log ---------------
+#
+# A crawl URL comes from an href on a crawled page or from start_url, so it can
+# hold basic-auth credentials or a signed query. urllib also quotes the URL it
+# was handed inside some of these messages, so the cause needs redacting too,
+# not just the URL being logged.
+
+SECRET = "https://alice:hunter2@private.invalid/docs?token=SIGNED&a=1"
+
+
+def test_warning_keeps_host_and_path_but_drops_the_secrets(unreachable, caplog):
+    with caplog.at_level(logging.WARNING, logger="pixelrag_index.sources.crawl"):
+        _fetch_links(SECRET)
+    assert "private.invalid/docs" in caplog.text  # still diagnosable
+    for secret in ("hunter2", "alice", "SIGNED", "token="):
+        assert secret not in caplog.text
+
+
+def test_the_cause_is_redacted_too(caplog):
+    # urllib puts the URL straight into this one: "unknown url type: '...'".
+    with caplog.at_level(logging.WARNING, logger="pixelrag_index.sources.crawl"):
+        _fetch_links("example.com?token=SIGNED")
+    assert "unknown url type" in caplog.text  # cause still named
+    assert "SIGNED" not in caplog.text
+
+
+def test_a_password_quoted_inside_the_cause_is_redacted(caplog):
+    # "nonnumeric port: 'hunter2@private.invalid'" — the password appears in
+    # the message without the rest of the URL around it.
+    with caplog.at_level(logging.WARNING, logger="pixelrag_index.sources.crawl"):
+        _fetch_links("https://alice:hunter2@private.invalid:notaport/p")
+    assert "hunter2" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "url,expected",
+    [
+        (SECRET, "https://private.invalid/docs"),
+        ("https://h.invalid:8443/a/b?q=1#frag", "https://h.invalid:8443/a/b"),
+        ("example.com", "example.com"),  # no scheme: still says something useful
+        ("http://[::1", "<unparseable url>"),
+    ],
+)
+def test_safe_url(url, expected):
+    assert _safe_url(url) == expected

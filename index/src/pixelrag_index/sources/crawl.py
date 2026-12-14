@@ -19,11 +19,47 @@ import logging
 import re
 from collections import deque
 from typing import Iterator
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin, urlparse, urlsplit, urlunsplit
 
 from .base import Document, Source
 
 logger = logging.getLogger(__name__)
+
+
+def _safe_url(url: str) -> str:
+    """scheme://host/path only — no userinfo, query or fragment.
+
+    Crawl URLs come from hrefs on crawled pages and from start_url, so they can
+    carry basic-auth credentials or a signed query. Build logs outlive the run
+    and are commonly shared, so the host and path are all a failure may report.
+    """
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "<unparseable url>"
+    # rpartition rather than .port/.hostname: both parse the port and raise on
+    # a malformed one, which is one of the failures being reported here.
+    host = parts.netloc.rpartition("@")[2]
+    return urlunsplit((parts.scheme, host, parts.path, "", ""))
+
+
+def _safe_cause(error: Exception, url: str) -> str:
+    """str(error) with anything secret from url taken out of it.
+
+    urllib puts the URL it was given into some of these messages verbatim —
+    ``unknown url type: 'example.com?token=...'``, ``nonnumeric port:
+    'pw@host'`` — so redacting only the logged URL would still leak.
+    """
+    text = str(error)
+    try:
+        parts = urlsplit(url)
+        secrets = (parts.password, parts.username, parts.query, parts.fragment)
+    except ValueError:
+        return "<error message withheld: url could not be parsed to redact it>"
+    for secret in secrets:
+        if secret:
+            text = text.replace(secret, "***")
+    return text
 
 
 def _fetch_links(url: str, timeout: int = 10) -> list[str]:
@@ -51,7 +87,9 @@ def _fetch_links(url: str, timeout: int = 10) -> list[str]:
         # Unresolvable host, refused connection, TLS failure, timeout, HTTP
         # error, a start_url with no scheme ("unknown url type"): without this
         # an unreachable site is indistinguishable from a one-page site.
-        logger.warning("Could not read links from %s: %s", url, e)
+        logger.warning(
+            "Could not read links from %s: %s", _safe_url(url), _safe_cause(e, url)
+        )
         return []
 
     # Simple regex link extraction (no dependency on bs4/lxml)
