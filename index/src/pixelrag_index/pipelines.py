@@ -254,7 +254,15 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
                 resolved = (Path(base_dir) / path).resolve()
                 return f"{attr}={quote}{resolved.as_uri()}{quote}"
 
-            return re.sub(r'(src|href)=(["\'])([^"\']+)\2', _repl, html_str)
+            # Only look inside tags. Inline code and prose keep their quotes
+            # unescaped, so `src="x.png"` can also appear as visible text.
+            return re.sub(
+                r"""<[A-Za-z](?:[^<>"']|"[^"]*"|'[^']*')*>""",
+                lambda tag: re.sub(
+                    r'(src|href)=(["\'])([^"\']+)\2', _repl, tag.group(0)
+                ),
+                html_str,
+            )
 
         text_urls = []
         text_stems = []
