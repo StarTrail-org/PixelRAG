@@ -189,6 +189,42 @@ def render_file(
     )
 
 
+def _crop(argv: list[str]) -> None:
+    """`pixelshot crop`: save a box of a tile as a new image.
+
+    It runs in pixelshot's own environment, where Pillow is installed, so it works
+    however pixelrag was installed (uv tool, pipx, pip).
+    """
+    parser = argparse.ArgumentParser(
+        prog="pixelshot crop",
+        description="Save a region of a tile image, given in pixels from its top-left corner.",
+    )
+    parser.add_argument("tile", type=Path, help="Tile image to crop.")
+    for name in ("x1", "y1", "x2", "y2"):
+        parser.add_argument(name, type=int)
+    parser.add_argument(
+        "--output",
+        "-o",
+        type=Path,
+        required=True,
+        metavar="FILE",
+        help="Cropped image.",
+    )
+    args = parser.parse_args(argv)
+    if not (0 <= args.x1 < args.x2 and 0 <= args.y1 < args.y2):
+        parser.error("the box needs 0 <= x1 < x2 and 0 <= y1 < y2")
+
+    from PIL import Image
+
+    with Image.open(args.tile) as image:
+        # Pillow fills a box past the edge with black, which reads as page content.
+        if args.x2 > image.width or args.y2 > image.height:
+            parser.error(
+                f"the box goes past the tile, which is {image.width}x{image.height}"
+            )
+        image.crop((args.x1, args.y1, args.x2, args.y2)).save(args.output)
+
+
 def main() -> None:
     """CLI entry point: pixelshot.
 
@@ -212,6 +248,9 @@ def main() -> None:
         # Chrome management (folded from the former `pixelrag-chrome`)
         pixelshot install-chrome   # download the patched headless Chrome
         pixelshot which-chrome     # print the active Chrome binary path
+
+        # Crop a region of a tile, to re-read small text at full resolution
+        pixelshot crop tile_0000.jpg 0 0 800 800 -o crop.png
     """
     # Chrome management subcommands — dispatch before building the render parser.
     if len(sys.argv) > 1 and sys.argv[1] in ("install-chrome", "which-chrome"):
@@ -225,6 +264,10 @@ def main() -> None:
             except FileNotFoundError as e:
                 print(str(e), file=sys.stderr)
                 sys.exit(1)
+        return
+
+    if len(sys.argv) > 1 and sys.argv[1] == "crop":
+        _crop(sys.argv[2:])
         return
 
     logging.basicConfig(
