@@ -216,7 +216,7 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
         import html as html_mod
         import re
         import tempfile
-        from urllib.parse import unquote
+        from urllib.parse import unquote, urlsplit
 
         import markdown as md_lib
 
@@ -246,13 +246,25 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
 
             def _repl(m: re.Match) -> str:
                 attr, quote, url = m.group(1), m.group(2), m.group(3)
-                if url.startswith(("http://", "https://", "file://", "data:", "#")):
+                decoded = html_mod.unescape(url)
+                if decoded.startswith(("//", "#")) or re.match(
+                    r"^[A-Za-z][A-Za-z0-9+.-]*:", decoded
+                ):
                     return m.group(0)
-                # The attribute holds a URL, not a file name: decode HTML entities
-                # and percent-escapes ("my%20chart.png") to get the file's name.
-                path = unquote(html_mod.unescape(url))
+                parts = urlsplit(decoded)
+                if not parts.path:
+                    return m.group(0)
+                # Split URL components before decoding the file name. A literal
+                # encoded # or ? belongs to the name, while a fragment or query
+                # must remain part of the URL for the browser.
+                path = unquote(parts.path)
                 resolved = (Path(base_dir) / path).resolve()
-                return f"{attr}={quote}{resolved.as_uri()}{quote}"
+                uri = resolved.as_uri()
+                if parts.query:
+                    uri += "?" + parts.query
+                if parts.fragment:
+                    uri += "#" + parts.fragment
+                return f"{attr}={quote}{html_mod.escape(uri, quote=True)}{quote}"
 
             return re.sub(r'(src|href)=(["\'])([^"\']+)\2', _repl, html_str)
 
