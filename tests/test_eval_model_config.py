@@ -12,6 +12,7 @@ get_model_config = MODEL_CONFIG["get_model_config"]
 @pytest.mark.parametrize(
     ("model_name", "model_id"),
     [
+        ("MiniMax/MiniMax-M4", "MiniMax-M4"),
         ("MiniMax-M3.1-Flash", "MiniMax-M3.1-Flash"),
         ("MiniMax/MiniMax-M3.1-Flash", "MiniMax-M3.1-Flash"),
         ("minimax-m3.1-flash", "MiniMax-M3.1-Flash"),
@@ -119,10 +120,15 @@ def test_minimax_model_config_exposes_current_metadata(
 
 def test_minimax_current_catalog_and_legacy_resolution():
     assert list(MODEL_CONFIG["MINIMAX_MODELS"].values()) == [
+        "MiniMax-M4",
         "MiniMax-M3.1-Flash",
         "MiniMax-M3",
     ]
     assert get_model_config("MiniMax-M2.7")["model"] == "MiniMax-M2.7"
+    m4 = get_model_config("MiniMax-M4")
+    assert m4["context_window"] == 1_000_000
+    assert m4["max_output_tokens"] == 262_144
+    assert m4["pricing_usd_per_million_tokens"]["output"] == 3.10
     flash = get_model_config("MiniMax-M3.1-Flash")
     assert flash["max_output_tokens"] == 524_288
     assert flash["reasoning_effort"] == ["low", "medium", "high", "xhigh", "max"]
@@ -204,13 +210,10 @@ def test_minimax_model_registered_without_metadata_still_resolves(monkeypatch):
     monkeypatch.delenv("MINIMAX_API_REGION", raising=False)
     monkeypatch.delenv("MINIMAX_API_BASE", raising=False)
     monkeypatch.delenv("MINIMAX_ANTHROPIC_API_BASE", raising=False)
-    MODEL_CONFIG["MINIMAX_MODELS"]["minimax-m4"] = "MiniMax-M4"
-    try:
-        config = get_model_config("MiniMax-M4")
-    finally:
-        MODEL_CONFIG["MINIMAX_MODELS"].pop("minimax-m4")
+    monkeypatch.setitem(MODEL_CONFIG["MINIMAX_MODELS"], "minimax-test", "MiniMax-Test")
+    config = get_model_config("MiniMax-Test")
 
-    assert config["model"] == "MiniMax-M4"
+    assert config["model"] == "MiniMax-Test"
     assert config["api_base"] == "https://api.minimax.io/v1"
     assert config["anthropic_api_base"] == "https://api.minimax.io/anthropic"
     assert "context_window" not in config

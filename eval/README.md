@@ -260,13 +260,14 @@ flag or `--api-base`.
 
 ## MiniMax readers
 
-Set `MINIMAX_API_KEY` and select `MiniMax-M3.1-Flash` (recommended) or `MiniMax-M3`.
+Set `MINIMAX_API_KEY` and select `MiniMax-M4`, `MiniMax-M3.1-Flash`, or `MiniMax-M3`.
 The model context length must be passed explicitly so retrieval truncation uses
 the correct limit. Explicit legacy `MiniMax-M2.7` selections still resolve for
 existing evaluation configurations.
 
 | Model ID | Context window | Input modalities | Thinking |
 | --- | ---: | --- | --- |
+| `MiniMax-M4` | 1,000,000 | text, image, video | adaptive only |
 | `MiniMax-M3.1-Flash` | 1,000,000 | text, image, video | adaptive only |
 | `MiniMax-M3` | 1,000,000 | text, image, video | adaptive or disabled |
 
@@ -280,6 +281,7 @@ Pricing is in USD per million tokens:
 
 | Model ID | Service tier | Input range | Input | Output | Cache read | Cache write |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
+| `MiniMax-M4` | default | all | $0.80 | $3.10 | $0.05 | - |
 | `MiniMax-M3.1-Flash` | default | all | $0.15 | $0.60 | $0.015 | - |
 | `MiniMax-M3` | standard | <= 512k input tokens | $0.30 | $1.20 | $0.06 | - |
 | `MiniMax-M3` | standard | > 512k input tokens | $0.60 | $2.40 | $0.12 | - |
