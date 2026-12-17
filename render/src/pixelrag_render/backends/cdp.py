@@ -782,6 +782,7 @@ def _derive_stems(urls: list[str], stems: list[str] | None) -> list[str]:
 
     out: list[str] = []
     seen: dict[str, int] = {}
+    assigned: set[str] = set()
     for i, url in enumerate(urls):
         if stems and i < len(stems):
             out.append(str(stems[i]))
@@ -793,10 +794,13 @@ def _derive_stems(urls: list[str], stems: list[str] | None) -> list[str]:
         )
         stem = stem[:200] or "page"
         count = seen.get(stem, 0)
+        candidate = f"{stem}_{count}" if count > 0 else stem
+        while candidate in assigned:
+            count += 1
+            candidate = f"{stem}_{count}"
         seen[stem] = count + 1
-        if count > 0:
-            stem = f"{stem}_{count}"
-        out.append(stem)
+        assigned.add(candidate)
+        out.append(candidate)
     return out
 
 
