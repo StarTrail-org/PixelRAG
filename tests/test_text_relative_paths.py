@@ -46,3 +46,73 @@ def test_encoded_relative_src_points_at_the_file(tmp_path, monkeypatch, src, fil
     )
 
     assert f'<img src="{(docs / filename).resolve().as_uri()}">' in pages[0]
+
+
+def test_only_attributes_inside_tags_are_rewritten(tmp_path, monkeypatch):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    # What python-markdown emits for inline code and prose: the angle brackets
+    # are escaped but the quotes are not, so this text looks like an attribute.
+    text = (
+        '<p>Use <code>&lt;img src="chart.png"&gt;</code> or '
+        "<code>&lt;a href='guide.html'&gt;</code>, then set src=\"logo.png\".</p>"
+    )
+    (docs / "page.md").write_text(text + "<img alt='a > b' src=\"real.png\">")
+    monkeypatch.setitem(
+        sys.modules, "markdown", types.SimpleNamespace(markdown=lambda t, **_: t)
+    )
+
+    pages = []
+
+    def fake_render_urls(urls, *args, **kwargs):
+        pages.extend(Path(url2pathname(urlparse(u).path)).read_text() for u in urls)
+
+    monkeypatch.setattr("pixelrag_render.render.render_urls", fake_render_urls)
+    monkeypatch.setattr(pipelines.subprocess, "run", lambda *a, **k: None)
+
+    pipelines.build(
+        {
+            "source": {"type": "local", "path": str(docs)},
+            "output": str(tmp_path / "index"),
+        }
+    )
+
+    assert text in pages[0]
+    uri = (docs / "real.png").resolve().as_uri()
+    assert f"<img alt='a > b' src=\"{uri}\">" in pages[0]
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        """<div title="literal src='code.png'">hello</div>""",
+        """<div data-example='set href="guide.html" here'>hello</div>""",
+        """<img alt="literal src='code.png'" src="{uri}">""",
+    ],
+)
+def test_text_inside_other_attribute_values_is_not_rewritten(
+    tmp_path, monkeypatch, template
+):
+    docs = tmp_path / "docs"
+    docs.mkdir()
+    (docs / "page.md").write_text(template.format(uri="real.png"))
+    monkeypatch.setitem(
+        sys.modules, "markdown", types.SimpleNamespace(markdown=lambda t, **_: t)
+    )
+
+    pages = []
+
+    def fake_render_urls(urls, *args, **kwargs):
+        pages.extend(Path(url2pathname(urlparse(u).path)).read_text() for u in urls)
+
+    monkeypatch.setattr("pixelrag_render.render.render_urls", fake_render_urls)
+    monkeypatch.setattr(pipelines.subprocess, "run", lambda *a, **k: None)
+
+    pipelines.build(
+        {
+            "source": {"type": "local", "path": str(docs)},
+            "output": str(tmp_path / "index"),
+        }
+    )
+
+    assert template.format(uri=(docs / "real.png").resolve().as_uri()) in pages[0]
