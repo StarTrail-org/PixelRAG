@@ -44,6 +44,8 @@ The two core operations — **render** a page to screenshots, **search** a visua
 
 ```bash
 # Render any page or document to screenshot tiles
+
+[![Spark](https://spark.entire.vc/badges/startrail-org-pixelrag/spark.svg?style=flat&theme=orange&metric=none)](https://spark.entire.vc/mcps/startrail-org-pixelrag?utm_source=github&utm_medium=readme&utm_campaign=badge&utm_content=flat-orange-none)
 pixelshot https://en.wikipedia.org/wiki/Python --output ./tiles
 
 # Search a hosted index of 8.28M Wikipedia pages — no setup, runs against the live API
