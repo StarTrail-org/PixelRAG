@@ -413,15 +413,22 @@ def _normalize_query_embeddings(queries: list[Query]) -> np.ndarray:
                 detail=f"Embedding dim mismatch: got {actual_dim}, expected {expected_dim}.",
             )
 
-    embeddings = np.asarray([q.embedding for q in queries], dtype=np.float32)
+    embeddings = np.asarray([q.embedding for q in queries], dtype=np.float64)
     if embeddings.ndim != 2:
         raise HTTPException(
             status_code=400, detail="Embeddings must have shape [batch, dim]."
         )
 
-    norms = np.linalg.norm(embeddings, axis=1, keepdims=True)
-    embeddings = embeddings / np.maximum(norms, 1e-12)
-    return embeddings
+    # Scale each row before squaring or narrowing to float32. Otherwise a
+    # finite change in magnitude alone can turn a direction into zeros or NaNs.
+    scale = np.max(np.abs(embeddings), axis=1, keepdims=True)
+    if not np.isfinite(scale).all() or (scale == 0).any():
+        raise HTTPException(
+            status_code=400, detail="Each embedding must be finite and non-zero."
+        )
+    embeddings /= scale
+    embeddings /= np.linalg.norm(embeddings, axis=1, keepdims=True)
+    return embeddings.astype(np.float32)
 
 
 # ---------------------------------------------------------------------------
