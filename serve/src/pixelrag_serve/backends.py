@@ -1,5 +1,6 @@
 import os
 from typing import Any, Protocol, TypedDict, runtime_checkable
+from uuid import UUID
 
 _META_FIELDS = ("article_id", "tile_index", "chunk_index", "y_offset", "tile_height")
 
@@ -273,10 +274,25 @@ class QdrantBackend:
             [self._hit(point) for point in response.points] for response in responses
         ]
 
+    @staticmethod
+    def _point_id(vid: int | str) -> int | str | None:
+        if isinstance(vid, int):
+            return vid if 0 <= vid < 2**64 else None
+        try:
+            return str(UUID(vid))
+        except ValueError:
+            return None
+
     def reconstruct(self, vids):
-        points = self.client.retrieve(self.collection, ids=vids, with_vectors=True)
+        # One malformed ID causes the Qdrant server to reject the entire batch.
+        # Preserve its position as a miss, just like an absent point.
+        ids = [self._point_id(vid) for vid in vids]
+        valid = [vid for vid in ids if vid is not None]
+        if not valid:
+            return [None] * len(ids)
+        points = self.client.retrieve(self.collection, ids=valid, with_vectors=True)
         vectors = {point.id: point.vector for point in points}
-        return [vectors.get(vid) for vid in vids]
+        return [vectors.get(vid) for vid in ids]
 
 
 def make_backend(args, summary: dict) -> VectorBackend:
