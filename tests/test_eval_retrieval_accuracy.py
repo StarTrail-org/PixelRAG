@@ -15,6 +15,15 @@ def test_url_must_match_a_whole_retrieved_page():
     assert has_retrieval_hit(result, york)
 
 
+def test_target_fragment_does_not_change_page_identity():
+    page = "https://example.com/page"
+    target = f"{page}#section"
+    assert has_retrieval_hit({"used_url": page}, target)
+    assert has_retrieval_hit({"retrieved_images": [{"url": f"{page}#other"}]}, target)
+    assert not has_retrieval_hit({"used_url": f"{page}?revision=2"}, target)
+    assert not has_retrieval_hit({}, "#section")
+
+
 def test_per_image_url_and_commas_in_titles():
     url = "https://en.wikipedia.org/wiki/Paris,_Texas"
     assert has_retrieval_hit({"retrieved_images": [{"url": url}]}, url)

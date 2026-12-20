@@ -28,9 +28,12 @@ def has_retrieval_hit(result: dict, target_url: str | None) -> bool:
     """Match a complete source URL or, without one, the screenshot's example ID."""
     images = result.get("retrieved_images") or []
     if target_url:
+        target_page = target_url.partition("#")[0]
+        if not target_page:
+            return False
         urls = (result.get("used_url") or "").split(", ")
         urls.extend(image["url"] for image in images if image.get("url"))
-        return any(url.partition("#")[0] == target_url for url in urls)
+        return any(url.partition("#")[0] == target_page for url in urls)
 
     example_id = result.get("example_id")
     if example_id is None or example_id == "":
