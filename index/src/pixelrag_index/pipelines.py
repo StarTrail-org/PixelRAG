@@ -130,6 +130,9 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
     """
     import itertools
 
+    if limit is not None and limit < 1:
+        raise ValueError("limit must be a positive integer")
+
     source = make_source(config)
     try:
         docs = list(itertools.islice(source, limit)) if limit else list(source)
@@ -571,6 +574,8 @@ def main():
         help="Clean output and rebuild from scratch",
     )
     args = parser.parse_args()
+    if args.limit is not None and args.limit < 1:
+        parser.error("--limit must be a positive integer")
 
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     config = load_config(args.config)
