@@ -266,3 +266,76 @@ def test_held_capture_survives_a_build_that_died_mid_stage(tmp_path):
 
     assert (tmp_path / "0.png.tiles" / "tile_0000.png").is_file()
     assert not held.exists()
+
+
+def _build_local(monkeypatch, tmp_path, src, **kwargs):
+    """Stage 1 for a directory of images; the later stages are stubbed out."""
+    from pixelrag_index import pipelines
+
+    monkeypatch.setattr(pipelines.subprocess, "run", lambda cmd, check: None)
+    config = {
+        "source": {"type": "local", "path": str(src)},
+        "embed": {"device": "cpu"},
+        "output": str(tmp_path / "index"),
+    }
+    # Stage 4 only sizes nlist from the embeddings; none exist here.
+    pipelines.build(config, **kwargs)
+    tiles = tmp_path / "index" / "tiles"
+    return {
+        d.name: json.loads((d / "tiles.json").read_text())["source"]
+        for d in tiles.iterdir()
+    }
+
+
+@pytest.fixture
+def three_docs(tmp_path):
+    src = tmp_path / "docs"
+    src.mkdir()
+    for name in "abc":
+        Image.new("RGB", (32, 32), "red").save(src / f"{name}.png")
+    return src
+
+
+@pytest.mark.parametrize("removed", ["a", "b", "c"])
+def test_removed_document_leaves_no_tiles_behind(
+    tmp_path, monkeypatch, three_docs, removed
+):
+    # The embedders scan every tile directory, so one left past the end of a
+    # shorter source is indexed again: as a deleted document, or as a second
+    # copy of the one that moved down.
+    _build_local(monkeypatch, tmp_path, three_docs)
+    (three_docs / f"{removed}.png").unlink()
+
+    kept = [str(three_docs / f"{n}.png") for n in "abc" if n != removed]
+    assert _build_local(monkeypatch, tmp_path, three_docs) == {
+        "0.png.tiles": kept[0],
+        "1.png.tiles": kept[1],
+    }
+
+
+def test_removed_document_with_a_held_capture_is_not_restored(
+    tmp_path, monkeypatch, three_docs
+):
+    _build_local(monkeypatch, tmp_path, three_docs)
+    tiles = tmp_path / "index" / "tiles"
+    (tiles / "2.png.tiles").rename(tiles / "2.png.tiles.incomplete")
+    (three_docs / "c.png").unlink()
+
+    assert set(_build_local(monkeypatch, tmp_path, three_docs)) == {
+        "0.png.tiles",
+        "1.png.tiles",
+    }
+
+
+def test_limited_run_keeps_the_tiles_it_did_not_reach(
+    tmp_path, monkeypatch, three_docs
+):
+    # --limit cuts the source short; the rest was not removed.
+    _build_local(monkeypatch, tmp_path, three_docs)
+    assert len(_build_local(monkeypatch, tmp_path, three_docs, limit=1)) == 3
+
+
+def test_empty_source_keeps_the_tiles(tmp_path, monkeypatch, three_docs):
+    # A mistyped or unmounted path lists no documents.
+    _build_local(monkeypatch, tmp_path, three_docs)
+    assert len(_build_local(monkeypatch, tmp_path, tmp_path / "typo")) == 3
