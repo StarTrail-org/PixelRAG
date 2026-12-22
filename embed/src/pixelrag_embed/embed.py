@@ -1882,10 +1882,12 @@ def embed_shard(
             "elapsed_s": time.time() - t0,
         }
 
-    # Incremental: load existing .npz, detect new + updated chunks via mtime
+    # Incremental: load existing .npz, detect new + updated chunks via mtime, and
+    # stored chunks that are gone from disk
     output_path = os.path.join(output_dir, f"shard_{shard_id:03d}.npz")
     existing_npz = None
     stale_keys: set[tuple[int, int, int]] = set()  # keys to replace in existing npz
+    removed_keys: set[tuple[int, int, int]] = set()  # keys to drop from existing npz
     if os.path.exists(output_path):
         try:
             npz_mtime = os.path.getmtime(output_path)
@@ -1898,6 +1900,17 @@ def embed_shard(
                 )
             )
             before = len(tile_infos)
+
+            # Skipped articles were left out of the scan, so their rows stay. A
+            # full tile can be stored as several rows, which the scan can't list.
+            if mode == "chunks":
+                skipped = skip_article_ids or set()
+                on_disk = {
+                    (ti.article_id, ti.tile_index, ti.chunk_index) for ti in tile_infos
+                }
+                removed_keys = {
+                    k for k in existing_keys - on_disk if k[0] not in skipped
+                }
 
             # Partition tile_infos into: new (not in npz) + updated (in npz but file is newer)
             new_infos = []
@@ -1922,14 +1935,16 @@ def embed_shard(
 
             tile_infos = new_infos
             logger.info(
-                "Incremental: %d existing, %d new, %d updated (was %d total) in %s",
+                "Incremental: %d existing, %d new, %d updated, %d removed "
+                "(was %d total) in %s",
                 len(existing_keys),
                 len(tile_infos) - len(stale_keys),
                 len(stale_keys),
+                len(removed_keys),
                 before,
                 shard_name,
             )
-            if not tile_infos:
+            if not tile_infos and not removed_keys:
                 logger.info(
                     "Shard %d: all %d chunks up to date, skipping",
                     shard_id,
@@ -1949,7 +1964,9 @@ def embed_shard(
             existing_npz = None
 
     num_gpus = len(gpu_ids)
-    if num_gpus == 1:
+    if not tile_infos:
+        partial_paths = []  # nothing to embed, only rows to drop
+    elif num_gpus == 1:
         # Single GPU — run in-process (no multiprocessing overhead)
         partial_path = gpu_worker(
             gpu_ids[0],
@@ -2024,7 +2041,7 @@ def embed_shard(
             )
 
     # Merge partial results into final .npz
-    if not partial_paths:
+    if tile_infos and not partial_paths:
         logger.error("No partial results produced for %s", shard_dir)
         return {
             "shard_dir": shard_dir,
@@ -2042,24 +2059,26 @@ def embed_shard(
 
     # Prepend existing data for incremental merge (excluding stale entries)
     if existing_npz is not None:
-        if stale_keys:
-            # Build mask: keep rows whose key is NOT in stale_keys
+        drop_keys = stale_keys | removed_keys
+        if drop_keys:
+            # Build mask: keep rows whose key is NOT in drop_keys
             ex_aids = existing_npz["article_ids"]
             ex_tidx = existing_npz["tile_indices"]
             ex_cidx = existing_npz["chunk_indices"]
             keep_mask = np.array(
                 [
-                    (int(ex_aids[j]), int(ex_tidx[j]), int(ex_cidx[j]))
-                    not in stale_keys
+                    (int(ex_aids[j]), int(ex_tidx[j]), int(ex_cidx[j])) not in drop_keys
                     for j in range(len(ex_aids))
                 ],
                 dtype=bool,
             )
             logger.info(
-                "Incremental merge: keeping %d/%d existing rows (%d stale replaced)",
+                "Incremental merge: keeping %d/%d existing rows "
+                "(%d stale replaced, %d removed)",
                 keep_mask.sum(),
                 len(keep_mask),
                 len(stale_keys),
+                len(removed_keys),
             )
             all_emb.append(existing_npz["embeddings"][keep_mask])
             all_aids.append(ex_aids[keep_mask])
