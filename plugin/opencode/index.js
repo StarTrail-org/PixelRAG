@@ -12,9 +12,11 @@ with the Read tool, in order. tile_0000.jpg is the top of the page; higher numbe
 further down. Tiles are rendered at 1568px height for optimal vision-model readability.
 
 If text or details are too small to read, crop the region of interest from a tile and
-re-read at full resolution. Pillow is always available (it's a pixelshot dependency):
-  python3 -c "from PIL import Image; Image.open('<tile>').crop((x1, y1, x2, y2)).save('<tile>.crop.png')"
-Crop to roughly 800x800 or smaller for maximum clarity.`
+re-read at full resolution. Use pixelshot's own crop, which runs where Pillow is installed
+(a bare python3 cannot import it under an isolated install), and pass the path as an
+argument rather than building a program around it:
+  pixelshot crop "<tile>" x1 y1 x2 y2 -o "<tile>.crop.png"
+Crop to roughly 800x800 or smaller for maximum clarity. The box must stay inside the tile.`
 
 const INSTALL_HINT =
   "`pixelshot` was not found on PATH. Install it (isolated, on PATH): " +
