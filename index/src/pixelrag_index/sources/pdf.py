@@ -9,12 +9,14 @@ from .base import Document, Source
 class PDFSource(Source):
     def __init__(self, path: str, **kwargs):
         self.path = Path(path)
-        # A path pointing straight at a .pdf is a single-item source; the glob
-        # below only ever matches inside a directory.
         self._files = (
             [self.path]
             if self.path.is_file() and self.path.suffix.lower() == ".pdf"
-            else sorted(self.path.glob("**/*.pdf"))
+            else sorted(
+                p
+                for p in self.path.rglob("*")
+                if p.suffix.lower() == ".pdf" and p.is_file()
+            )
         )
 
     def __iter__(self) -> Iterator[Document]:
