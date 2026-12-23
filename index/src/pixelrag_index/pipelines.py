@@ -1,6 +1,7 @@
 """End-to-end pipeline: source -> ingest -> chunk -> embed -> build."""
 
 import argparse
+import hashlib
 import json
 import logging
 import os
@@ -13,12 +14,42 @@ from .config import load_config, make_source
 
 logger = logging.getLogger("pixelrag-index")
 
-# Suffix for an incomplete capture held aside during Stage 1. Deliberately not
-# a ``.png.tiles`` name, so no stage picks a held copy up while it waits.
+# Suffix for a capture held aside during Stage 1. Deliberately not a
+# ``.png.tiles`` name, so no stage picks a held copy up while it waits.
 _HELD_SUFFIX = ".incomplete"
 
 
-def _needs_render(tiles_dir: Path, idx: int, doc) -> bool:
+def _local_path(path: str | None, url: str | None) -> str:
+    """Filesystem path of a local document, or "" for a remote one."""
+    if path:
+        return path
+    if url and url.startswith("file://"):
+        from urllib.parse import urlparse
+        from urllib.request import url2pathname
+
+        return url2pathname(urlparse(url).path)
+    return ""
+
+
+def _source_hash(doc) -> str | None:
+    """SHA-256 of a local document, or None if there is no file to read.
+
+    A content hash rather than an mtime: a fresh clone or a copied corpus gets
+    new mtimes, and would re-render every document for nothing.
+    """
+    path = _local_path(doc.path, doc.url)
+    if not path:
+        return None
+    try:
+        with open(path, "rb") as f:
+            return hashlib.file_digest(f, "sha256").hexdigest()
+    except OSError:
+        return None
+
+
+def _needs_render(
+    tiles_dir: Path, idx: int, doc, source_hash: str | None = None
+) -> bool:
     """True if {idx}.png.tiles must be (re)rendered for doc.
 
     An existing tile directory is reusable only if its manifest parses and
@@ -29,10 +60,12 @@ def _needs_render(tiles_dir: Path, idx: int, doc) -> bool:
     document's pixels with another document's metadata. On mismatch the stale
     directory is removed and re-rendered; corrupt manifests (e.g. a crash
     mid-write) are likewise re-rendered instead of poisoning later stages.
-    Explicitly incomplete captures are re-rendered too, but held aside rather
-    than deleted (see ``_restore_unrendered``) — they are still the article's
-    only copy until something replaces them. A missing ``complete`` field is
-    legacy/unknown and does not invalidate the cache.
+    Explicitly incomplete captures are re-rendered too, and so are captures of
+    a local file whose content has changed since (``source_hash``). Both are
+    held aside rather than deleted (see ``_restore_unrendered``) — they are
+    still the article's only copy until something replaces them. A missing
+    ``complete`` field is legacy/unknown and does not invalidate the cache. A
+    manifest without a hash is judged by whether the file is newer than it.
     """
     tile_dir = tiles_dir / f"{idx}.png.tiles"
     manifest_path = tile_dir / "tiles.json"
@@ -46,9 +79,20 @@ def _needs_render(tiles_dir: Path, idx: int, doc) -> bool:
         logger.warning("  Corrupt manifest in %s — re-rendering", tile_dir.name)
         recorded = None
     if recorded == expected:
-        if manifest.get("complete") is not False:
+        if source_hash is None:
+            edited = False
+        elif "source_hash" in manifest:
+            edited = manifest["source_hash"] != source_hash
+        else:
+            source_mtime = os.path.getmtime(_local_path(doc.path, doc.url))
+            edited = source_mtime > manifest_path.stat().st_mtime
+        if manifest.get("complete") is not False and not edited:
             return False
-        logger.warning("  Incomplete capture in %s — re-rendering", tile_dir.name)
+        logger.warning(
+            "  %s in %s — re-rendering",
+            "Outdated capture" if edited else "Incomplete capture",
+            tile_dir.name,
+        )
         # Clear the slot without destroying the capture. The renderer has to
         # start from an empty directory (surviving tiles or chunks would let a
         # later stage reuse obsolete data), but a re-render that fails must not
@@ -72,20 +116,22 @@ def _needs_render(tiles_dir: Path, idx: int, doc) -> bool:
     return True
 
 
-def _restore_unrendered(tiles_dir: Path) -> None:
-    """Put back incomplete captures that a run did not replace.
+def _restore_unrendered(tiles_dir: Path) -> set[str]:
+    """Put back held captures that a run did not replace; return their names.
 
-    _needs_render holds an incomplete capture aside so the renderer starts from
-    an empty slot. The render can then fail without failing the build — a dead
-    site, a wedged Chrome, or an exception the stage logs and steps past — and
-    the article would be left with no capture at all, which is worse than the
-    partial one it had. A slot counts as replaced only once it has a manifest;
-    an empty or half-written directory is discarded in favour of the old copy.
+    _needs_render holds an incomplete or outdated capture aside so the renderer
+    starts from an empty slot. The render can then fail without failing the
+    build — a dead site, a wedged Chrome, or an exception the stage logs and
+    steps past — and the article would be left with no capture at all, which is
+    worse than the one it had. A slot counts as replaced only once it has a
+    manifest; an empty or half-written directory is discarded in favour of the
+    old copy.
 
     Runs at the end of Stage 1 over every held copy, not just this run's, so a
     build that died mid-stage has its copies reinstated by the next one rather
     than stranded under a name nothing reads.
     """
+    restored = set()
     for held in sorted(tiles_dir.glob(f"*.png.tiles{_HELD_SUFFIX}")):
         live = held.with_name(held.name[: -len(_HELD_SUFFIX)])
         if (live / "tiles.json").is_file():
@@ -93,11 +139,13 @@ def _restore_unrendered(tiles_dir: Path) -> None:
             continue
         logger.warning(
             "  Re-render left no capture in %s — restoring the previous "
-            "incomplete one (it is the only copy of this article)",
+            "one (it is the only copy of this article)",
             live.name,
         )
         shutil.rmtree(live, ignore_errors=True)
         os.replace(held, live)
+        restored.add(live.name)
+    return restored
 
 
 def _drop_removed(tiles_dir: Path, n_docs: int) -> None:
@@ -122,14 +170,7 @@ def _department_of(article: dict, source_root: str) -> str:
     Files directly under the root, non-local documents (web URLs), or paths
     outside the root have no department ("").
     """
-    raw = article.get("path") or ""
-    if not raw:
-        url = article.get("url") or ""
-        if url.startswith("file://"):
-            from urllib.parse import urlparse
-            from urllib.request import url2pathname
-
-            raw = url2pathname(urlparse(url).path)
+    raw = _local_path(article.get("path"), article.get("url"))
     if not raw or not source_root:
         return ""
     try:
@@ -193,6 +234,9 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
     image_docs = []
     text_docs = []
     articles = []  # id → metadata mapping for serve
+    # Hashed before anything renders, so a file edited during the build still
+    # differs from its recorded hash on the next run.
+    source_hashes = [_source_hash(doc) for doc in docs]
 
     for doc in docs:
         idx = len(articles)
@@ -216,7 +260,9 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
     # Render URL batch — skip already-captured articles
     if url_docs:
         new_url_docs = [
-            (idx, d) for idx, d in url_docs if _needs_render(tiles_dir, idx, d)
+            (idx, d)
+            for idx, d in url_docs
+            if _needs_render(tiles_dir, idx, d, source_hashes[idx])
         ]
         if new_url_docs:
             urls = [d.url for _, d in new_url_docs]
@@ -321,7 +367,7 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
 
         with tempfile.TemporaryDirectory(prefix="pixelrag_text_") as tmp_dir:
             for idx, doc in text_docs:
-                if not _needs_render(tiles_dir, idx, doc):
+                if not _needs_render(tiles_dir, idx, doc, source_hashes[idx]):
                     continue
                 src_path = Path(doc.path)
                 content = src_path.read_text(errors="replace")
@@ -353,7 +399,7 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
     # Render PDFs — use idx as tile directory name (like URLs) so directory
     # names are always the numeric article_id.
     for idx, doc in pdf_docs:
-        if not _needs_render(tiles_dir, idx, doc):
+        if not _needs_render(tiles_dir, idx, doc, source_hashes[idx]):
             continue  # already rendered for this same document
         try:
             render_pdf(doc.path, str(tiles_dir), stem=str(idx))
@@ -370,7 +416,7 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
         _MAX_WIDTH = 4000  # cap large images to avoid VRAM pressure during embedding
 
         for idx, doc in image_docs:
-            if not _needs_render(tiles_dir, idx, doc):
+            if not _needs_render(tiles_dir, idx, doc, source_hashes[idx]):
                 continue
             tile_dir = tiles_dir / f"{idx}.png.tiles"
             tile_dir.mkdir(parents=True, exist_ok=True)
@@ -413,7 +459,7 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
                 logger.warning("  FAILED image %s: %s", doc.id, e)
         logger.info("  Rendered %d local images", len(image_docs))
 
-    _restore_unrendered(tiles_dir)
+    restored = _restore_unrendered(tiles_dir)
     # Not when --limit cut the source short, or when it listed nothing: a wrong
     # path should not cost the whole render cache.
     if docs and (limit is None or len(docs) < limit):
@@ -422,15 +468,20 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
     # Write article_id and the source identity into each tile directory's
     # manifests, so the embed pipeline reads the id explicitly instead of
     # guessing from the directory name, and so the next run's _needs_render
-    # can detect stale directories after the source set changes. tiles.json
-    # always exists here; chunks.json exists only for PDFs (pdf.py writes it
-    # at render time, and chunk.py then skips those dirs). For every other
-    # source chunks.json is created by Stage 2's chunk.py, which propagates
-    # article_id from tiles.json. So write whichever exist now.
+    # can detect stale directories after the source set or a document changes.
+    # tiles.json always exists here; chunks.json exists only for PDFs (pdf.py
+    # writes it at render time, and chunk.py then skips those dirs). For every
+    # other source chunks.json is created by Stage 2's chunk.py, which
+    # propagates article_id from tiles.json. So write whichever exist now.
     for idx, doc in url_docs + text_docs + pdf_docs + image_docs:
-        identity = doc.url or doc.path
+        tile_dir = tiles_dir / f"{idx}.png.tiles"
+        stamp = {"article_id": idx, "source": doc.url or doc.path}
+        # A restored capture shows an earlier version of the document. Giving it
+        # the current hash would stop the next run from trying again.
+        if source_hashes[idx] and tile_dir.name not in restored:
+            stamp["source_hash"] = source_hashes[idx]
         for manifest_name in ("tiles.json", "chunks.json"):
-            manifest_path = tiles_dir / f"{idx}.png.tiles" / manifest_name
+            manifest_path = tile_dir / manifest_name
             if not manifest_path.exists():
                 continue
             try:
@@ -438,10 +489,9 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
             except (json.JSONDecodeError, OSError):
                 logger.warning("  Could not stamp unreadable %s", manifest_path)
                 continue
-            if manifest.get("article_id") == idx and manifest.get("source") == identity:
+            if stamp.items() <= manifest.items():
                 continue  # already stamped — skip the rewrite
-            manifest["article_id"] = idx
-            manifest["source"] = identity
+            manifest.update(stamp)
             # Atomic replace: a crash mid-write must not truncate the manifest
             # (a corrupt tiles.json would otherwise poison every later stage).
             tmp_path = manifest_path.with_name(manifest_name + ".tmp")
