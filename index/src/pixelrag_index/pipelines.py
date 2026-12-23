@@ -248,7 +248,11 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
             """Rewrite relative src/href paths to file:// so the browser can load them."""
 
             def _repl(m: re.Match) -> str:
-                attr, quote, url = m.group(1), m.group(2), m.group(3)
+                # Quoted and unquoted values are separate groups, since an unquoted
+                # one has no quote character to echo back.
+                attr = m.group(1)
+                quote = m.group(2) or '"'
+                url = m.group(3) if m.group(3) is not None else m.group(4)
                 decoded = html_mod.unescape(url)
                 if decoded.startswith(("//", "#")) or re.match(
                     r"^[A-Za-z][A-Za-z0-9+.-]*:", decoded
@@ -271,12 +275,25 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
 
             # Only look inside tags. Inline code and prose keep their quotes
             # unescaped, so `src="x.png"` can also appear as visible text.
-            return re.sub(
-                r"""<[A-Za-z](?:[^<>"']|"[^"]*"|'[^']*')*>""",
+            #
+            # Raw HTML passes through python-markdown verbatim, so the attribute is
+            # spelled however the author wrote it: `SRC=`, no quotes, spaces around
+            # the `=`. An unrecognised spelling is not rewritten, and the page is
+            # rendered from a temp directory, so the browser resolves the relative
+            # path there, finds nothing, and the tile is embedded with the image
+            # missing — the picture being the content that a visual index is for.
+            attribute = re.compile(
+                # An unquoted value stops at whitespace and cannot hold a quote,
+                # backtick, angle bracket or `=`.
+                r"""(src|href)\s*=\s*(?:(["'])([^"']+)\2|([^\s"'`<>=]+))"""
                 # Other quoted values are matched whole and kept as they are, so
                 # `title="src='x.png'"` is not mistaken for an attribute.
-                lambda tag: re.sub(
-                    r"""(src|href)=(["'])([^"']+)\2|"[^"]*"|'[^']*'""",
+                r"""|"[^"]*"|'[^']*'""",
+                re.IGNORECASE,
+            )
+            return re.sub(
+                r"""<[A-Za-z](?:[^<>"']|"[^"]*"|'[^']*')*>""",
+                lambda tag: attribute.sub(
                     lambda m: _repl(m) if m.group(1) else m.group(0),
                     tag.group(0),
                 ),
