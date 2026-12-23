@@ -68,9 +68,9 @@ def _write_article(tiles, article_id, n_chunks, mtime=None):
     )
 
 
-def _embed(tmp_path, **kwargs):
+def _embed(tmp_path, tiles="tiles", **kwargs):
     result = embed.embed_shard(
-        str(tmp_path / "tiles"), str(tmp_path / "out"), gpu_ids=[0], **kwargs
+        str(tmp_path / tiles), str(tmp_path / "out"), gpu_ids=[0], **kwargs
     )
     with np.load(result["output_path"]) as npz:
         rows = zip(npz["article_ids"].tolist(), npz["chunk_indices"].tolist())
@@ -101,14 +101,37 @@ def test_article_with_fewer_chunks_loses_the_old_tail(tmp_path, embedded):
 
 
 def test_skipped_articles_keep_their_rows(tmp_path, embedded):
-    # --resume passes already-embedded ids, which are left out of the scan.
+    # --resume passes already-embedded ids, which are left out of the scan. Their
+    # rows stay even when the chunks were deleted after embedding.
     tiles = tmp_path / "tiles"
     _write_article(tiles, 0, 1, mtime=1)
     _write_article(tiles, 1, 1, mtime=1)
     _embed(tmp_path)
 
+    shutil.rmtree(tiles / "1.png.tiles")
     _write_article(tiles, 2, 1, mtime=1)
     assert _embed(tmp_path, skip_article_ids={0, 1}) == {"0/0": 1, "1/0": 1, "2/0": 2}
+
+
+def test_second_directory_keeps_the_rows_of_the_first(tmp_path, embedded):
+    # A directory name without a shard number maps to shard_000, so both runs
+    # write the same .npz. The first directory's chunks are still on disk.
+    _write_article(tmp_path / "wiki", 0, 2, mtime=1)
+    _write_article(tmp_path / "news", 1, 1, mtime=1)
+    _embed(tmp_path, "wiki")
+    assert _embed(tmp_path, "news") == {"0/0": 1, "0/1": 1, "1/0": 2}
+
+
+def test_unreadable_manifest_does_not_discard_rows(tmp_path, embedded):
+    # The scan skips the article, but its chunks have not been removed.
+    tiles = tmp_path / "tiles"
+    _write_article(tiles, 0, 1, mtime=1)
+    _write_article(tiles, 1, 1, mtime=1)
+    _embed(tmp_path)
+
+    (tiles / "0.png.tiles" / "chunks.json").write_text("{")
+    assert _embed(tmp_path) == {"0/0": 1, "1/0": 1}
+    assert len(embedded) == 1
 
 
 def test_full_tile_mode_keeps_every_row_of_a_tile(tmp_path, embedded):

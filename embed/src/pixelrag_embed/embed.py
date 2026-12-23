@@ -1892,24 +1892,34 @@ def embed_shard(
         try:
             npz_mtime = os.path.getmtime(output_path)
             existing_npz = np.load(output_path)
-            existing_keys = set(
+            stored_keys = list(
                 zip(
                     existing_npz["article_ids"].tolist(),
                     existing_npz["tile_indices"].tolist(),
                     existing_npz["chunk_indices"].tolist(),
                 )
             )
+            existing_keys = set(stored_keys)
             before = len(tile_infos)
 
+            # A chunk missing from the scan is only removed if its file is gone too:
+            # another directory can share this .npz (names without a shard number
+            # all map to shard_000), and an unreadable manifest hides its chunks.
             # Skipped articles were left out of the scan, so their rows stay. A
             # full tile can be stored as several rows, which the scan can't list.
             if mode == "chunks":
                 skipped = skip_article_ids or set()
-                on_disk = {
+                scanned = {
                     (ti.article_id, ti.tile_index, ti.chunk_index) for ti in tile_infos
                 }
                 removed_keys = {
-                    k for k in existing_keys - on_disk if k[0] not in skipped
+                    key
+                    for key, path in zip(
+                        stored_keys, existing_npz["tile_paths"].tolist()
+                    )
+                    if key not in scanned
+                    and key[0] not in skipped
+                    and not os.path.exists(path)
                 }
 
             # Partition tile_infos into: new (not in npz) + updated (in npz but file is newer)
