@@ -12,6 +12,10 @@ Usage:
     # Apple Silicon GPU (macOS)
     python -m pixelrag_embed.embed_cpu \
         --shard-dir ./tiles --output-dir ./embeddings --device mps
+
+    # With a LoRA adapter (needs `pip install peft`)
+    python -m pixelrag_embed.embed_cpu \
+        --shard-dir ./tiles --output-dir ./embeddings --adapter ./adapter
 """
 
 import argparse
@@ -147,17 +151,19 @@ def embed_items(
     model_name: str,
     device: str = "cpu",
     instruction: str | None = None,
+    adapter_path: str | None = None,
 ) -> np.ndarray:
     """Embed image items using transformers on the given device.
 
     Tiles get the GPU embedder's prompt and pooling, so a tile lands where that
     path would put it and vectors from both paths can share one index.
     `instruction` overrides the system prompt; None keeps the GPU embedder's.
+    `adapter_path` is a PEFT LoRA adapter directory, merged into the base weights.
     """
     import torch
     from transformers import AutoProcessor, Qwen3VLForConditionalGeneration
 
-    from pixelrag_embed.embed import _build_chat_prompt
+    from pixelrag_embed.embed import _build_chat_prompt, _merge_lora_adapter
 
     device = _resolve_device(device)
     dtype = torch.float32 if device == "cpu" else torch.float16
@@ -169,7 +175,10 @@ def embed_items(
         trust_remote_code=True,
         torch_dtype=dtype,
         attn_implementation="sdpa",
-    ).eval()
+    )
+    if adapter_path:
+        model = _merge_lora_adapter(model, adapter_path)
+    model = model.eval()
     if device != "cpu":
         model = model.to(device)
     logger.info("Model loaded on %s", device)
@@ -231,6 +240,12 @@ def main():
         default=None,
         help="System prompt instruction for embedding (default: the GPU embedder's)",
     )
+    parser.add_argument(
+        "--adapter",
+        default=None,
+        help="Path to PEFT LoRA adapter checkpoint directory. "
+        "Loaded and merged into base model weights before embedding.",
+    )
     parser.add_argument("--limit", type=int, default=None, help="Max chunks to embed")
     args = parser.parse_args()
 
@@ -247,7 +262,11 @@ def main():
     else:
         logger.info("Found %d chunks to embed", len(items))
     embeddings = embed_items(
-        items, args.model, device=args.device, instruction=args.instruction
+        items,
+        args.model,
+        device=args.device,
+        instruction=args.instruction,
+        adapter_path=args.adapter,
     )
 
     output_path = Path(args.output_dir) / "shard_000.npz"

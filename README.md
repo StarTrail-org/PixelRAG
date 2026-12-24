@@ -366,6 +366,21 @@ inside `train/` (`cd train && uv sync`). See [`train/README.md`](train/README.md
 
 You don't need to retrain to use the model — the trained adapters are published at
 [`Chrisyichuan/wiki-screenshot-embedding-lora`](https://huggingface.co/Chrisyichuan/wiki-screenshot-embedding-lora/tree/main/lora_vit/ckpt200).
+To embed your pages with one, install `peft`, download the adapter and point the build at it:
+
+```bash
+pip install peft
+hf download Chrisyichuan/wiki-screenshot-embedding-lora --include "lora_vit/ckpt200/*" --local-dir ./lora
+```
+
+```yaml
+embed:
+  model: Qwen/Qwen3-VL-Embedding-2B
+  device: auto
+  adapter: ./lora/lora_vit/ckpt200   # works on cpu, mps and cuda
+```
+
+Queries need the same adapter: `pixelrag serve --peft-adapter ./lora/lora_vit/ckpt200`.
 
 We also release the full training set
 ([`Chrisyichuan/screenshot-training-natural-filtered-v2`](https://huggingface.co/datasets/Chrisyichuan/screenshot-training-natural-filtered-v2)),
