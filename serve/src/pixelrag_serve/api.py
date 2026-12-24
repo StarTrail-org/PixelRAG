@@ -54,6 +54,8 @@ from fastapi.responses import FileResponse, Response
 from PIL import Image
 from pydantic import BaseModel, Field
 
+from .adapters import merge_query_adapter
+
 _request_id_ctx: contextvars.ContextVar[str] = contextvars.ContextVar(
     "request_id",
     default="-",
@@ -840,12 +842,7 @@ def load(args):
     )
     adapter_path = getattr(args, "peft_adapter", None)
     if adapter_path:
-        from peft import PeftModel
-
-        logger.info("Loading LoRA adapter from %s...", adapter_path)
-        model = PeftModel.from_pretrained(model, adapter_path)
-        model = model.merge_and_unload()
-        logger.info("LoRA adapter merged")
+        model = merge_query_adapter(model, adapter_path)
     model = model.to(device).eval()
     logger.info("Model loaded")
 
