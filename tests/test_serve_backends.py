@@ -166,6 +166,29 @@ def test_prefilter_guarantees_k_within_department(backend):
     assert sorted(int(h["vector_id"]) for h in hits) == [6, 7, 8, 9, 10, 11]
 
 
+def test_prefilter_reaches_lists_outside_nprobe(tmp_path):
+    # One IVF list per department, one list probed. The ivf fixture probes every
+    # list, so it cannot show a filter that only sees the lists near the query.
+    centroids = np.eye(2, DIM, dtype="float32")
+    vectors = centroids.repeat(6, axis=0)
+    vectors[:, 2] = np.linspace(0.6, 0.1, N_VECTORS)  # distinct scores
+    faiss.normalize_L2(vectors)
+    quantizer = faiss.IndexFlatIP(DIM)
+    quantizer.add(centroids)
+    index = faiss.IndexIVFFlat(quantizer, DIM, 2, faiss.METRIC_INNER_PRODUCT)
+    index.train(vectors)
+    index.add(vectors)
+    index.nprobe = 1
+    backend = _faiss_backend_for(index, tmp_path)
+    query = vectors[0:1]  # an eng vector
+
+    (hits,) = backend.raw_search(query, 6, article_ids=HR_ARTICLES)
+    assert [h["vector_id"] for h in hits] == [6, 7, 8, 9, 10, 11]
+    # Without a filter, nprobe still decides how many lists are searched.
+    (unfiltered,) = backend.raw_search(query, N_VECTORS)
+    assert {h["article_id"] for h in unfiltered} == set(ENG_ARTICLES)
+
+
 def test_filter_cache_key_reuses_positions(faiss_backend):
     (first,) = faiss_backend.raw_search(
         VECTORS[0:1], 3, article_ids=ENG_ARTICLES, filter_cache_key="dept:eng"
