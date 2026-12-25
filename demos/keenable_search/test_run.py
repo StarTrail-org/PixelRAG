@@ -86,8 +86,8 @@ def mcp_fixture(requests, structured, fetch_error=False):
                 assert args["output_format"] == "json"
                 data = SEARCH
             else:
-                assert set(args) == {"url", "max_chars", "output_format", "session_id"}
-                assert args["url"] == "https://docs.python.org/3/"
+                assert set(args) == {"urls", "max_chars", "output_format", "session_id"}
+                assert args["urls"] == ["https://docs.python.org/3/"]
                 assert args["max_chars"] == run.FETCH_MAX_CHARS
                 search_call = next(
                     json.loads(r.content)
@@ -98,7 +98,7 @@ def mcp_fixture(requests, structured, fetch_error=False):
                     args["session_id"]
                     == search_call["params"]["arguments"]["session_id"]
                 )
-                data = {"url": args["url"], "content": "Welcome to Python"}
+                data = {"url": args["urls"][0], "content": "Welcome to Python"}
             if fetch_error and params["name"] == "fetch_page_content":
                 result = {
                     "content": [{"type": "text", "text": "Error: fetch failed"}],

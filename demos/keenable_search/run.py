@@ -213,7 +213,7 @@ async def search_pages(query: str, limit: int, fetch: bool) -> dict:
                                 await session.call_tool(
                                     "fetch_page_content",
                                     {
-                                        "url": result["url"],
+                                        "urls": [result["url"]],
                                         "max_chars": FETCH_MAX_CHARS,
                                         "output_format": "json",
                                         "session_id": session_id,
