@@ -161,7 +161,7 @@ curl -X POST http://localhost:30001/search \
 Works on **Linux (CUDA)** and **macOS (Apple Silicon / MPS)** — `device: auto` picks the best backend.
 
 ```bash
-pip install 'pixelrag[index]'
+pip install 'pixelrag[index,serve]'
 
 # Create pixelrag.yaml
 cat > pixelrag.yaml << 'EOF'
@@ -190,7 +190,7 @@ PDF rendering needs the `pdf` extra and poppler (`brew install poppler`, or
 `apt-get install poppler-utils` on Debian/Ubuntu).
 
 ```bash
-pip install 'pixelrag[index,pdf]'
+pip install 'pixelrag[index,pdf,serve]'
 
 # 1. Grab a sample PDF (or use your own)
 curl -L -o paper.pdf https://raw.githubusercontent.com/StarTrail-org/PixelRAG/main/assets/pixelrag-paper.pdf
