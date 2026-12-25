@@ -82,6 +82,7 @@ from lib.retrieval import (
     _get_query_image_path_for_example,
     _save_task_query_image,
     _save_worldvqa_query_image,
+    has_retrieval_hit,
 )
 
 _DEFAULT_SPLIT_FOR_TASK = {
@@ -809,29 +810,12 @@ def print_statistics(results: list[dict], args) -> None:
     if args.retrieval_augment or args.use_tiled_retrieval or args.local_api:
         retrieval_results = [r for r in results if r.get("retrieved_images")]
         if retrieval_results:
-            correct = 0
-            for r in retrieval_results:
-                # Try to get ground truth URL from metadata
-                gt_url = extract_url_from_metadata(r.get("original_data", {}))
-
-                if not gt_url:
-                    # Fallback: match by example_id in tile filename
-                    example_id = r.get("example_id", "")
-                    for img_info in r.get("retrieved_images", []):
-                        img_path = img_info.get("original_path") or img_info.get(
-                            "path", ""
-                        )
-                        img_basename = os.path.basename(img_path)
-                        if example_id in img_basename:
-                            correct += 1
-                            break
-                else:
-                    # Check if any retrieved tile's URL matches the ground truth URL
-                    # retrieved_url is a string of comma-separated URLs from tiles
-                    retrieved_url = r.get("used_url", "")
-                    # Check if the ground truth URL is contained in the retrieved URLs
-                    if gt_url in retrieved_url:
-                        correct += 1
+            correct = sum(
+                has_retrieval_hit(
+                    result, extract_url_from_metadata(result.get("original_data", {}))
+                )
+                for result in retrieval_results
+            )
 
             print("\nRetrieval Accuracy:")
             print(

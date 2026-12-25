@@ -24,6 +24,29 @@ logger = logging.getLogger(__name__)
 _RETRIEVAL_TIMEOUT = float(os.environ.get("PIXELRAG_RETRIEVAL_TIMEOUT", "600"))
 
 
+def has_retrieval_hit(result: dict, target_url: str | None) -> bool:
+    """Match a complete source URL or, without one, the screenshot's example ID."""
+    images = result.get("retrieved_images") or []
+    if target_url:
+        target_page = target_url.partition("#")[0]
+        if not target_page:
+            return False
+        urls = (result.get("used_url") or "").split(", ")
+        urls.extend(image["url"] for image in images if image.get("url"))
+        return any(url.partition("#")[0] == target_page for url in urls)
+
+    example_id = result.get("example_id")
+    if example_id is None or example_id == "":
+        return False
+    for image in images:
+        path = image.get("original_path") or image.get("path") or ""
+        stem = os.path.splitext(os.path.basename(path))[0]
+        tile_id = stem.rsplit("_tile_", 1)[0].removesuffix("_fullhd")
+        if tile_id == str(example_id):
+            return True
+    return False
+
+
 @dataclass
 class RetrievalResult:
     """Result from a retrieval operation."""
