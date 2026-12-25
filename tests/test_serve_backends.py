@@ -13,6 +13,7 @@ in-process via QdrantClient(":memory:") — no server needed.
 """
 
 import json
+from unittest.mock import patch
 
 import numpy as np
 import pytest
@@ -194,6 +195,27 @@ def test_reconstruct_unknown_id_is_none(backend):
 def test_reconstruct_non_integer_id_is_none(faiss_backend):
     # FAISS ids are integers; a non-numeric id is a client mistake, not a crash.
     assert faiss_backend.reconstruct(["not-an-id"]) == [None]
+
+
+def test_qdrant_reconstruct_keeps_valid_ids_in_a_mixed_batch(qdrant_backend):
+    # In-memory Qdrant skips malformed IDs, but the server rejects the entire
+    # request. Check what actually crosses the client boundary.
+    client = qdrant_backend.client
+    uid = "c19c9db1-2183-4698-8f4d-4e6c14c71acc"
+    with patch.object(client, "retrieve", wraps=client.retrieve) as retrieve:
+        rows = qdrant_backend.reconstruct([0, "missing", 1, -1, uid.upper(), 2**64, 0])
+    assert set(retrieve.call_args.kwargs["ids"]) == {0, 1, uid}
+    assert rows[1] is None
+    assert rows[3:6] == [None, None, None]
+    np.testing.assert_allclose(
+        [rows[0], rows[2], rows[6]], VECTORS[[0, 1, 0]], atol=1e-6
+    )
+
+
+def test_qdrant_reconstruct_skips_an_entirely_invalid_batch(qdrant_backend):
+    with patch.object(qdrant_backend.client, "retrieve") as retrieve:
+        assert qdrant_backend.reconstruct(["missing", -1]) == [None, None]
+    retrieve.assert_not_called()
 
 
 def test_k_zero_returns_empty(backend):
