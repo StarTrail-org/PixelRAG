@@ -442,7 +442,7 @@ def test_search(index_dir: str, nprobe: int = 128, k: int = 10):
 
     # Self-search: query with first vector
     # Extract first vector from the index
-    query = index.reconstruct(0).reshape(1, -1)
+    query = index.reconstruct_n(0, 1)
     print("Query: first vector (self-search, should return itself as #1)")
 
     t0 = time.time()
