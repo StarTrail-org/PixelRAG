@@ -596,6 +596,61 @@ def _embed_sglang(engine, prompt: str, images: list["Image.Image"]) -> list[np.n
 # ---------------------------------------------------------------------------
 
 
+def _merge_lora_adapter(model, adapter_path: str):
+    """Merge a PEFT LoRA adapter into a Qwen3VLForConditionalGeneration.
+
+    Shared by the GPU and local (CPU/MPS) embedders, so a page gets the same
+    weights whichever one embeds it.
+
+    The published adapters were trained on Qwen3VLModel (BiQwen3), where attention
+    layers live at language_model.layers.*. Qwen3VLForConditionalGeneration wraps
+    that inside self.model, so PEFT expects an extra "model." prefix. Keys that
+    already carry it are left alone.
+    """
+    import re
+
+    try:
+        from peft import (
+            PeftModel,
+            get_peft_model_state_dict,
+            set_peft_model_state_dict,
+        )
+    except ImportError as e:
+        raise ImportError("Applying a LoRA adapter needs peft: pip install peft") from e
+    from safetensors.torch import load_file as load_safetensors
+
+    logger.info("Loading LoRA adapter from %s", adapter_path)
+    raw_sd = load_safetensors(os.path.join(adapter_path, "adapter_model.safetensors"))
+    # base_model.model.language_model.* -> base_model.model.model.language_model.*
+    remapped_sd = {
+        re.sub(
+            r"^(base_model\.model\.)(language_model\.|visual\.)", r"\1model.\2", k
+        ): v
+        for k, v in raw_sd.items()
+    }
+    logger.info(
+        "Remapped %d/%d adapter keys (BiQwen3 -> ConditionalGeneration)",
+        len(remapped_sd.keys() - raw_sd.keys()),
+        len(raw_sd),
+    )
+
+    model = PeftModel.from_pretrained(model, adapter_path)
+    expected = get_peft_model_state_dict(model).keys()
+    missing = expected - remapped_sd.keys()
+    unexpected = remapped_sd.keys() - expected
+    if missing or unexpected:
+        # PEFT only warns, and those layers would embed with the base weights.
+        raise ValueError(
+            f"LoRA adapter {adapter_path} does not match the model "
+            f"({len(missing)} missing and {len(unexpected)} unexpected weights, "
+            f"e.g. {min(missing | unexpected)})"
+        )
+    set_peft_model_state_dict(model, remapped_sd)
+    model = model.merge_and_unload()
+    logger.info("LoRA merged into base weights")
+    return model
+
+
 def _init_direct_gpu(
     model_path: str,
     gpu_id: int,
@@ -623,39 +678,7 @@ def _init_direct_gpu(
     )
 
     if adapter_path:
-        import re as _re
-
-        from peft import PeftModel, set_peft_model_state_dict
-        from safetensors.torch import load_file as load_safetensors
-
-        logger.info("GPU %d: loading LoRA adapter from %s", gpu_id, adapter_path)
-        # The adapter was trained on Qwen3VLModel (BiQwen3), where attention
-        # layers live at language_model.layers.*.  But Qwen3VLForConditional-
-        # Generation wraps that inside self.model, so PEFT expects an extra
-        # "model." prefix.  Remap keys before loading.
-        adapter_weights_path = os.path.join(adapter_path, "adapter_model.safetensors")
-        raw_sd = load_safetensors(adapter_weights_path)
-        remapped_sd = {}
-        for k, v in raw_sd.items():
-            # base_model.model.language_model.* -> base_model.model.model.language_model.*
-            new_k = _re.sub(
-                r"^(base_model\.model\.)(language_model\.|visual\.)", r"\1model.\2", k
-            )
-            remapped_sd[new_k] = v
-        n_remapped = sum(
-            1 for ok, nk in zip(raw_sd.keys(), remapped_sd.keys()) if ok != nk
-        )
-        logger.info(
-            "GPU %d: remapped %d/%d adapter keys (BiQwen3 -> ConditionalGeneration)",
-            gpu_id,
-            n_remapped,
-            len(raw_sd),
-        )
-
-        model = PeftModel.from_pretrained(model, adapter_path)
-        set_peft_model_state_dict(model, remapped_sd)
-        model = model.merge_and_unload()
-        logger.info("GPU %d: LoRA merged into base weights", gpu_id)
+        model = _merge_lora_adapter(model, adapter_path)
 
     model = model.cuda().eval()
 

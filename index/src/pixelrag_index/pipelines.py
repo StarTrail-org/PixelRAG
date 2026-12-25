@@ -574,6 +574,8 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
             cmd += ["--model", embed_cfg["model"]]
         if "backend" in embed_cfg:
             cmd += ["--backend", embed_cfg["backend"]]
+    if embed_cfg.get("adapter"):
+        cmd += ["--adapter", str(Path(embed_cfg["adapter"]).expanduser())]
     subprocess.run(cmd, check=True)
 
     # Stage 4: Build the configured search index.
