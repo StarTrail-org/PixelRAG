@@ -48,3 +48,19 @@ def test_directory_traversal_is_unchanged(docs_dir):
     """The directory path must keep recursing into sub-directories."""
     assert {d.id for d in PDFSource(str(docs_dir))} == {"paper", "deep"}
     assert {d.id for d in LocalSource(str(docs_dir))} == {"paper", "notes", "deep"}
+
+
+def test_pdf_directory_matches_single_file_extension_handling(docs_dir):
+    upper = docs_dir / "Report.PDF"
+    mixed = docs_dir / "sub" / "Mixed.PdF"
+    upper.touch()
+    mixed.touch()
+    (docs_dir / "empty.pdf").mkdir()
+
+    source = PDFSource(str(docs_dir))
+    expected = sorted(
+        [upper, mixed, docs_dir / "paper.pdf", docs_dir / "sub" / "deep.pdf"]
+    )
+    assert [d.path for d in source] == [str(path) for path in expected]
+    assert len(source) == len(expected)
+    assert [d.path for d in PDFSource(str(upper))] == [str(upper)]
