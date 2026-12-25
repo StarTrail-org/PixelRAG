@@ -15,6 +15,7 @@ Usage in pixelrag.yaml:
         - /login
 """
 
+import html
 import logging
 import re
 from collections import deque
@@ -78,7 +79,7 @@ def _fetch_links(url: str, timeout: int = 10) -> list[str]:
             url, headers={"User-Agent": "PixelRAG-Crawler/1.0"}
         )
         with urllib.request.urlopen(req, timeout=timeout) as resp:
-            html = resp.read().decode("utf-8", errors="replace")
+            body = resp.read().decode("utf-8", errors="replace")
             # Relative links are relative to the page's final URL, as in a browser.
             # A crawled "/docs" is usually redirected to "/docs/", which changes
             # what "intro.html" points to.
@@ -93,8 +94,13 @@ def _fetch_links(url: str, timeout: int = 10) -> list[str]:
         return []
 
     # Simple regex link extraction (no dependency on bs4/lxml)
-    hrefs = re.findall(r'href=["\']([^"\']+)["\']', html)
-    return [urljoin(base, href) for href in hrefs]
+    hrefs = re.findall(r'href=["\']([^"\']+)["\']', body)
+    # href is HTML, so "&" is written "&amp;" (or "&#38;") — that is the correct
+    # spelling in an attribute, not an oddity. Left encoded, "?a=1&amp;b=2" asks
+    # the server for a parameter named "amp;b", and a numeric entity is worse:
+    # _normalize reads the "#" of "&#38;" as the fragment delimiter and
+    # truncates the URL there, dropping a query parameter outright.
+    return [urljoin(base, html.unescape(href)) for href in hrefs]
 
 
 class CrawlSource(Source):
