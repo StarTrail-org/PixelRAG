@@ -50,10 +50,26 @@ def test_invalid_dimensions_are_client_errors(client, vectors, wrong_dim):
     assert backend.mock_calls == []
 
 
+@pytest.mark.parametrize("bad", [[0, 0, 0, 0], ["NaN", 1, 0, 0], [0, "Infinity", 0, 0]])
+def test_undefined_directions_reject_the_whole_batch(client, bad):
+    session, backend = client
+    response = session.post(
+        "/search",
+        json={"queries": [{"embedding": [1, 0, 0, 0]}, {"embedding": bad}]},
+    )
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Each embedding must be finite and non-zero."}
+    assert backend.mock_calls == []
+
+
 @pytest.mark.parametrize(
     "vectors,expected",
     [
         ([[3, 4, 0, 0]], [[0.6, 0.8, 0, 0]]),
+        (
+            [[3e-250, 4e-250, 0, 0], [3e250, 4e250, 0, 0]],
+            [[0.6, 0.8, 0, 0], [0.6, 0.8, 0, 0]],
+        ),
         (
             [[3, 4, 0, 0], [0, 0, -5, 0]],
             [[0.6, 0.8, 0, 0], [0, 0, -1, 0]],
