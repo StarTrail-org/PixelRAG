@@ -91,6 +91,8 @@ class WebsocketConnection:
                         # the stale list so it doesn't accumulate entries.
                         self._event_listeners.pop(method, None)
         except Exception:
+            pass
+        finally:
             # Socket closed or error — resolve all pending futures with an
             # exception so callers don't hang.
             exc = ConnectionError("WebSocket receive loop ended")
@@ -101,6 +103,8 @@ class WebsocketConnection:
                 for fut, _ in listeners:
                     if not fut.done():
                         fut.set_exception(exc)
+            self._pending.clear()
+            self._event_listeners.clear()
 
     # ------------------------------------------------------------------
     # Public API
@@ -116,7 +120,11 @@ class WebsocketConnection:
         loop = asyncio.get_event_loop()
         fut: asyncio.Future = loop.create_future()
         self._pending[mid] = fut
-        await self._ws.send(json.dumps(msg))
+        try:
+            await self._ws.send(json.dumps(msg))
+        except BaseException:
+            self._pending.pop(mid, None)
+            raise
         return await asyncio.wait_for(fut, timeout=180)
 
     async def wait_for_event(
