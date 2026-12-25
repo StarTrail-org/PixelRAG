@@ -135,7 +135,25 @@ def test_merge_rejects_an_adapter_that_does_not_fit(tmp_path):
     }
     save_file(state, weights)
 
-    with pytest.raises(ValueError, match="do not match the model"):
+    with pytest.raises(ValueError, match="does not match the model"):
+        _merge_lora_adapter(model, str(tmp_path))
+
+
+def test_merge_rejects_an_adapter_with_missing_weights(tmp_path):
+    """PEFT only warns, so one layer would keep its base weights."""
+    model = _tiny_model()
+    from pixelrag_embed.embed import _merge_lora_adapter
+    from safetensors.torch import load_file, save_file
+
+    _save_adapter(_tiny_model().model, tmp_path)
+    weights = tmp_path / "adapter_model.safetensors"
+    state = load_file(weights)
+    target = next(k for k in state if "q_proj" in k).split(".lora_")[0]
+    kept = {k: v for k, v in state.items() if not k.startswith(f"{target}.lora_")}
+    assert len(state) - len(kept) == 2  # its lora_A and lora_B
+    save_file(kept, weights)
+
+    with pytest.raises(ValueError, match="2 missing and 0 unexpected"):
         _merge_lora_adapter(model, str(tmp_path))
 
 

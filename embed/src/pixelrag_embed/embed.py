@@ -610,7 +610,11 @@ def _merge_lora_adapter(model, adapter_path: str):
     import re
 
     try:
-        from peft import PeftModel, set_peft_model_state_dict
+        from peft import (
+            PeftModel,
+            get_peft_model_state_dict,
+            set_peft_model_state_dict,
+        )
     except ImportError as e:
         raise ImportError("Applying a LoRA adapter needs peft: pip install peft") from e
     from safetensors.torch import load_file as load_safetensors
@@ -631,13 +635,17 @@ def _merge_lora_adapter(model, adapter_path: str):
     )
 
     model = PeftModel.from_pretrained(model, adapter_path)
-    unexpected = set_peft_model_state_dict(model, remapped_sd).unexpected_keys
-    if unexpected:
-        # PEFT skips keys it cannot place, which would embed with the base weights.
+    expected = get_peft_model_state_dict(model).keys()
+    missing = expected - remapped_sd.keys()
+    unexpected = remapped_sd.keys() - expected
+    if missing or unexpected:
+        # PEFT only warns, and those layers would embed with the base weights.
         raise ValueError(
-            f"{len(unexpected)}/{len(raw_sd)} weights in LoRA adapter {adapter_path} "
-            f"do not match the model, e.g. {unexpected[0]}"
+            f"LoRA adapter {adapter_path} does not match the model "
+            f"({len(missing)} missing and {len(unexpected)} unexpected weights, "
+            f"e.g. {min(missing | unexpected)})"
         )
+    set_peft_model_state_dict(model, remapped_sd)
     model = model.merge_and_unload()
     logger.info("LoRA merged into base weights")
     return model
