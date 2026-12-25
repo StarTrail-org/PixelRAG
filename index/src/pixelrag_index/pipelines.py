@@ -100,6 +100,22 @@ def _restore_unrendered(tiles_dir: Path) -> None:
         os.replace(held, live)
 
 
+def _drop_removed(tiles_dir: Path, n_docs: int) -> None:
+    """Delete tile directories at positions the source no longer reaches.
+
+    _needs_render only visits positions that still hold a document. When the
+    source shrinks, the directories past its end keep their manifests, and the
+    embedders index every directory they find.
+    """
+    for tile_dir in sorted(tiles_dir.glob("*.png.tiles")):
+        position = tile_dir.name.removesuffix(".png.tiles")
+        if position.isdecimal() and int(position) >= n_docs:
+            logger.info(
+                "  Dropping %s: the source now has %d documents", tile_dir.name, n_docs
+            )
+            shutil.rmtree(tile_dir)
+
+
 def _department_of(article: dict, source_root: str) -> str:
     """Department = first sub-directory under the source root holding the file.
 
@@ -398,6 +414,10 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
         logger.info("  Rendered %d local images", len(image_docs))
 
     _restore_unrendered(tiles_dir)
+    # Not when --limit cut the source short, or when it listed nothing: a wrong
+    # path should not cost the whole render cache.
+    if docs and (limit is None or len(docs) < limit):
+        _drop_removed(tiles_dir, len(docs))
 
     # Write article_id and the source identity into each tile directory's
     # manifests, so the embed pipeline reads the id explicitly instead of
