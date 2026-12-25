@@ -179,7 +179,8 @@ class SearchRequest(BaseModel):
     n_docs: int = Field(default=10, ge=1, le=1000)
     # Override the default nprobe. FAISS can't search with 0 or store a
     # negative value (both were 500s); values above nlist are clamped by FAISS,
-    # so there is no upper bound here.
+    # so there is no upper bound here. Unused with `department`, which searches
+    # every list.
     nprobe: int | None = Field(default=None, ge=1)
     min_tile_height: int | None = None  # filter out small/blank chunks
     # Override the query embedding instruction. Bounded: it is embedded with
