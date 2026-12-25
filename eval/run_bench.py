@@ -1109,7 +1109,7 @@ async def run_async(args):
             task=args.task,
         )
 
-    os.makedirs(os.path.dirname(args.output), exist_ok=True)
+    os.makedirs(os.path.dirname(args.output) or ".", exist_ok=True)
 
     # Check if output file exists
     if os.path.exists(args.output) and os.path.getsize(args.output) > 0:
