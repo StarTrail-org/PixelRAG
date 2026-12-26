@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -31,18 +32,80 @@ def _local_path(path: str | None, url: str | None) -> str:
     return ""
 
 
+# An image reference in Markdown, in either syntax: `![alt](chart.png "title")`
+# and raw `<img src=chart.png>`, which passes through python-markdown verbatim and
+# so arrives spelled however the author wrote it.
+_MD_IMAGE = re.compile(
+    r"""!\[[^\]]*\]\(\s*<?([^)\s>]+)"""
+    r"""|<img\b[^>]*?\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'`<>=]+))""",
+    re.IGNORECASE,
+)
+
+
+def _embedded_images(path: str) -> list[Path]:
+    """Local image files a Markdown document renders into its own tiles.
+
+    Only images: a link's target is not drawn into the capture, just its text.
+    Over-matching is the safe direction here — hashing a file the document does
+    not really use costs an occasional re-render, while missing one leaves a
+    stale tile that nothing downstream can detect.
+    """
+    import html as html_mod
+    from urllib.parse import unquote, urlsplit
+
+    if not path.lower().endswith(".md"):
+        return []
+    try:
+        content = Path(path).read_text(errors="replace")
+    except OSError:
+        return []
+    base = Path(path).parent
+    found = {}
+    for match in _MD_IMAGE.finditer(content):
+        ref = next((g for g in match.groups() if g), "")
+        # Remote, absolute and in-page references have no local file to hash.
+        if (
+            not ref
+            or ref.startswith(("#", "/", "//"))
+            or re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:", ref)
+        ):
+            continue
+        target = (base / unquote(html_mod.unescape(urlsplit(ref).path))).resolve()
+        if target.is_file():
+            found[str(target)] = target
+    return [found[k] for k in sorted(found)]
+
+
 def _source_hash(doc) -> str | None:
-    """SHA-256 of a local document, or None if there is no file to read.
+    """SHA-256 of a local document and the images it embeds, or None if unreadable.
 
     A content hash rather than an mtime: a fresh clone or a copied corpus gets
     new mtimes, and would re-render every document for nothing.
+
+    A Markdown document's tiles show its images, so editing one of those changes
+    the capture while leaving the document's own bytes alone. The images are
+    folded in, or that edit is invisible to the cache.
+
+    A document that embeds nothing keeps the digest of its own bytes unchanged,
+    so manifests written before this stay valid and only documents that actually
+    have images pay a one-time re-render.
     """
     path = _local_path(doc.path, doc.url)
     if not path:
         return None
     try:
         with open(path, "rb") as f:
-            return hashlib.file_digest(f, "sha256").hexdigest()
+            own = hashlib.file_digest(f, "sha256")
+        images = _embedded_images(path)
+        if not images:
+            return own.hexdigest()
+        digest = hashlib.sha256(own.digest())
+        for image in images:
+            # The name matters too: swapping two images round changes the page.
+            digest.update(image.name.encode("utf-8", "surrogateescape"))
+            with open(image, "rb") as f:
+                digest.update(hashlib.file_digest(f, "sha256").digest())
+        return digest.hexdigest()
     except OSError:
         return None
 
