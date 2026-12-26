@@ -126,7 +126,10 @@ class FaissBackend:
                 self._positions_for(article_ids, filter_cache_key)
             )
             if isinstance(self.index, faiss.IndexIVF):
-                params = faiss.SearchParametersIVF(sel=sel, nprobe=self.index.nprobe)
+                # Probe every list: IVF applies the selector only inside the
+                # lists it probes, and matching vectors may all sit in others.
+                # Rejected rows are skipped before their distance is computed.
+                params = faiss.SearchParametersIVF(sel=sel, nprobe=self.index.nlist)
             else:
                 params = faiss.SearchParameters(sel=sel)
             distances, indices = self.index.search(query_vectors, k, params=params)
