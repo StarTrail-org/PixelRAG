@@ -18,16 +18,24 @@ EXTENSIONS = {
 
 
 class LocalSource(Source):
-    def __init__(self, path: str, **kwargs):
+    def __init__(self, path: str, *, tiles_dir: Path | None = None, **kwargs):
         self.path = Path(path)
-        # A path pointing straight at a document is a single-item source; rglob
-        # on a file yields nothing, so branch before walking.
-        candidates = (
-            [self.path] if self.path.is_file() else sorted(self.path.rglob("*"))
-        )
-        self._files = [
-            f for f in candidates if f.is_file() and f.suffix.lower() in EXTENSIONS
-        ]
+        if self.path.is_file():
+            self._files = [self.path] if self.path.suffix.lower() in EXTENSIONS else []
+            return
+
+        # With --source . the default index lives inside the source. Prune its
+        # generated images before sorting and applying the document limit.
+        tiles = tiles_dir.resolve() if tiles_dir is not None else None
+        self._files = []
+        for root, dirs, files in self.path.walk():
+            if tiles and tiles.name in dirs and root.resolve() == tiles.parent:
+                dirs.remove(tiles.name)
+            for name in files:
+                file = root / name
+                if file.suffix.lower() in EXTENSIONS and file.is_file():
+                    self._files.append(file)
+        self._files.sort()
 
     def __iter__(self) -> Iterator[Document]:
         for f in self._files:

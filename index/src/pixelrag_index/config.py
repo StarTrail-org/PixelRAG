@@ -47,4 +47,7 @@ def make_source(config):
             and "://" not in v
         ):
             source_config[k] = str(Path(v).expanduser())
+    if source_type == "local":
+        output = Path(config.get("output", DEFAULT_CONFIG["output"]))
+        source_config["tiles_dir"] = output / "tiles"
     return SOURCES[source_type](**source_config)

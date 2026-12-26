@@ -156,3 +156,26 @@ def test_failed_rerender_keeps_the_old_tiles_and_tries_again(
         assert _color(_build(library)) == "red"
     # Nothing was edited since: the old tiles must not have taken the new hash.
     assert _color(_build(library)) == "blue"
+
+
+@pytest.mark.parametrize("limit", [None, 1])
+def test_rebuild_does_not_index_its_own_images(library, monkeypatch, limit):
+    monkeypatch.chdir(library.parent)
+    (library / "a.png").rename("z.png")
+    config = {"source": {"type": "local", "path": "."}}
+
+    for _ in range(3):
+        pipelines.build(config, limit=limit)
+        articles = json.loads(Path("index/articles.json").read_text())
+        assert [article["url"] for article in articles] == ["z.png"]
+
+
+def test_only_exclude_the_configured_tile_directory(library):
+    output = library / "custom"
+    for parent in (output, library):
+        (parent / "tiles").mkdir(parents=True)
+        _draw(parent / "tiles" / "photo.png", "blue")
+    config = {"source": {"path": str(library)}, "output": str(output)}
+    source = pipelines.make_source(config)
+    assert [doc.id for doc in source] == ["a", "photo"]
+    assert len(source) == 2
