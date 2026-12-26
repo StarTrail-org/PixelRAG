@@ -253,6 +253,14 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
     if limit is not None and limit < 1:
         raise ValueError("limit must be a positive integer")
 
+    index_cfg = config.get("index", {})
+    backend = index_cfg.get("backend", "faiss")
+    flat = index_cfg.get("flat", False)
+    if not isinstance(flat, bool):
+        raise TypeError("index.flat must be a boolean")
+    if flat and (backend != "faiss" or index_cfg.get("pq_m")):
+        raise ValueError("index.flat requires FAISS without product quantization")
+
     source = make_source(config)
     try:
         docs = list(itertools.islice(source, limit)) if limit else list(source)
@@ -648,8 +656,6 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
     subprocess.run(cmd, check=True)
 
     # Stage 4: Build the configured search index.
-    index_cfg = config.get("index", {})
-    backend = index_cfg.get("backend", "faiss")
     cmd = [
         sys.executable,
         "-m",
@@ -679,6 +685,9 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
             cmd += ["--append"]
         if index_cfg.get("recreate"):
             cmd += ["--recreate"]
+    elif flat:
+        logger.info("Stage 4/4: Building exact FAISS index...")
+        cmd += ["--flat"]
     else:
         # Auto-adjust nlist based on vector count (IVF needs nlist <= n_vectors)
         import numpy as np

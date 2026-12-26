@@ -269,6 +269,11 @@ pixelrag embed --shard-dir ./tiles --output-dir ./embeddings --gpu-ids 0,1
 pixelrag build-index --embeddings-dir ./embeddings --output-dir ./index
 ```
 
+For a small collection, set `index: {flat: true}` in `pixelrag.yaml` or pass
+`--flat` to `pixelrag build-index build`. This skips IVF training and compares
+each query with every vector. Search cost grows linearly with the collection.
+This option requires FAISS and cannot be combined with product quantization.
+
 ### Qdrant backend
 
 [Qdrant](https://qdrant.tech) is an open-source vector search engine for high-performance and massive scale. [FAISS](https://ai.meta.com/tools/faiss/) remains the default for local indexes. Use Qdrant for configurable quantization, disk-backed vectors, payload filtering, and one collection shared by multiple PixelRAG servers.
