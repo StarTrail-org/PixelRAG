@@ -95,6 +95,7 @@ async def dump_retrieval(
 
     done: set[str] = set()
     sources: dict[str, str] = {}
+    recorded_tiles: set[str] = set()
     if os.path.exists(records_path):
         with open(records_path) as f:
             for line in f:
@@ -102,7 +103,9 @@ async def dump_retrieval(
                     continue
                 record = json.loads(line)
                 done.add(record["example_id"])
-                _check_sources(sources, record.get("retrieved_images", []))
+                hits = record.get("retrieved_images", [])
+                _check_sources(sources, hits)
+                recorded_tiles.update(h["path"] for h in hits if h.get("path"))
 
     with (
         open(os.path.join(out_dir, "dump.log"), "a", buffering=1) as log,
@@ -144,15 +147,33 @@ async def dump_retrieval(
 
                 _check_sources(sources, hits)
                 missing = []
+                images = {}
                 for h in hits:
-                    dst = os.path.join(out_dir, _tile_rel(h))
-                    if not h.get("image_base64"):
+                    if h.get("image_base64"):
+                        images.setdefault(_tile_rel(h), h["image_base64"])
+                    else:
                         missing.append(h)
-                        continue
-                    if not os.path.exists(dst):
+
+                # A crash between tile and record writes can leave an old
+                # file that pack_bench would use even for a missing hit.
+                for h in missing:
+                    rel = _tile_rel(h)
+                    if (
+                        rel not in recorded_tiles
+                        and rel not in images
+                        and os.path.exists(os.path.join(out_dir, rel))
+                    ):
+                        raise ValueError(
+                            f"Unrecorded tile {rel} has no replacement image. "
+                            "Retry when the tile is available or use a new --dump-retrieval directory."
+                        )
+
+                for rel, image in images.items():
+                    dst = os.path.join(out_dir, rel)
+                    if rel not in recorded_tiles or not os.path.exists(dst):
                         os.makedirs(os.path.dirname(dst), exist_ok=True)
                         with open(dst + ".part", "wb") as f:
-                            f.write(base64.b64decode(h["image_base64"]))
+                            f.write(base64.b64decode(image))
                         os.replace(dst + ".part", dst)
 
                 query_image = None
@@ -180,6 +201,8 @@ async def dump_retrieval(
                     )
                     + "\n"
                 )
+                recorded_tiles.update(images)
+                recorded_tiles.update(_tile_rel(h) for h in missing)
                 log.write(
                     f"[{_now()}] item={ex['id']} status=ok hits={len(hits)} "
                     f"missing_tiles={len(missing)}"

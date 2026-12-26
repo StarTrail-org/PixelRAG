@@ -62,3 +62,36 @@ def test_resume_can_fill_a_missing_tile_for_the_same_document(tmp_path):
     assert [row["example_id"] for row in rows] == ["first", "second"]
     for row in rows:
         assert (tmp_path / row["retrieved_images"][0]["path"]).read_bytes() == b"red"
+
+
+@pytest.fixture
+def unrecorded_tile(tmp_path):
+    # Interrupted after writing B.pdf's tile but before appending its record.
+    tile = tmp_path / "tiles/0/tile_0000.png"
+    tile.parent.mkdir(parents=True)
+    tile.write_bytes(b"red")
+    return tile
+
+
+def test_resume_replaces_an_unrecorded_tile(tmp_path, unrecorded_tile):
+    dump(tmp_path, "retry", "A.pdf", b"blue")
+    assert unrecorded_tile.read_bytes() == b"blue"
+
+
+def test_resume_rejects_an_unrecorded_tile_without_new_bytes(tmp_path, unrecorded_tile):
+    # Even a missing hit would let pack_bench pick up B.pdf's image.
+    with pytest.raises(ValueError, match="Unrecorded tile"):
+        dump(tmp_path, "retry", "A.pdf", None)
+    assert (tmp_path / "records.jsonl").read_bytes() == b""
+    assert (tmp_path / "missing_tiles.jsonl").read_bytes() == b""
+    assert unrecorded_tile.read_bytes() == b"red"
+
+
+def test_resume_keeps_a_manually_filled_tile_without_a_url(tmp_path):
+    dump(tmp_path, "first", None, None)
+    tile = tmp_path / "tiles/0/tile_0000.png"
+    tile.parent.mkdir(parents=True, exist_ok=True)
+    tile.write_bytes(b"filled")
+
+    dump(tmp_path, "second", "B.pdf", b"blue")
+    assert tile.read_bytes() == b"filled"
