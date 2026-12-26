@@ -73,6 +73,41 @@ def _wrap_text_by_pixel_width(
     return lines
 
 
+def render_text_chunk(text: str, output_path: str) -> None:
+    """Render a retrieved passage without adding title or URL hints for the reader."""
+    try:
+        font = ImageFont.truetype(_find_font(), 16)
+    except FileNotFoundError:
+        # The eval environment includes Pillow's bundled scalable font.
+        font = ImageFont.load_default(size=16)
+    width, padding = 720, 16
+    available = width - 2 * padding
+
+    def fit(line: str):
+        # The query wrapper breaks on spaces. A URL or a language without spaces
+        # can still produce a single word wider than the canvas.
+        left, _, right, _ = font.getbbox(line)
+        if right - left <= available or len(line) < 2:
+            yield line
+            return
+        middle = len(line) // 2
+        yield from fit(line[:middle])
+        yield from fit(line[middle:])
+
+    lines = [
+        part
+        for paragraph in text.splitlines()
+        for line in _wrap_text_by_pixel_width(paragraph, font, available) or [""]
+        for part in fit(line)
+    ]
+    line_height = sum(font.getmetrics()) + 4
+    image = Image.new("RGB", (width, len(lines) * line_height + 2 * padding), "white")
+    draw = ImageDraw.Draw(image)
+    for i, line in enumerate(lines):
+        draw.text((padding, padding + i * line_height), line, fill="black", font=font)
+    image.save(output_path, format="PNG")
+
+
 class PixelQueryRenderer:
     """Renders text queries as small, clear PNG images.
 
