@@ -30,24 +30,17 @@ import numpy as np
 from PIL import Image
 from tqdm import tqdm
 
+from pixelrag_embed.embed import (
+    _MAX_CHUNK_WIDTH,
+    _clamp_width_pil,
+    _width_metadata,
+    add_width_argument,
+)
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
 logger = logging.getLogger("embed_local")
 
 Image.MAX_IMAGE_PIXELS = None
-
-_RESIZE_FACTOR = 28
-_MAX_CHUNK_WIDTH = 875
-
-
-def _clamp_width(img: Image.Image, max_width: int = _MAX_CHUNK_WIDTH) -> Image.Image:
-    """Resize so width <= max_width, preserving aspect ratio (28px alignment)."""
-    w, h = img.size
-    if w <= max_width:
-        return img
-    scale = max_width / w
-    new_w = max(round(w * scale / _RESIZE_FACTOR) * _RESIZE_FACTOR, _RESIZE_FACTOR)
-    new_h = max(round(h * scale / _RESIZE_FACTOR) * _RESIZE_FACTOR, _RESIZE_FACTOR)
-    return img.resize((new_w, new_h), Image.LANCZOS)
 
 
 def _resolve_device(device: str) -> str:
@@ -152,6 +145,7 @@ def embed_items(
     device: str = "cpu",
     instruction: str | None = None,
     adapter_path: str | None = None,
+    max_chunk_width: int = _MAX_CHUNK_WIDTH,
 ) -> np.ndarray:
     """Embed image items using transformers on the given device.
 
@@ -192,7 +186,7 @@ def embed_items(
 
     for i, item in enumerate(tqdm(items, desc="Embedding")):
         img = Image.open(item["path"]).convert("RGB")
-        img = _clamp_width(img)
+        img = _clamp_width_pil(img, max_chunk_width)
 
         inputs = processor(
             text=[prompt], images=[img], return_tensors="pt", padding=True
@@ -247,6 +241,7 @@ def main():
         "Loaded and merged into base model weights before embedding.",
     )
     parser.add_argument("--limit", type=int, default=None, help="Max chunks to embed")
+    add_width_argument(parser)
     args = parser.parse_args()
 
     os.makedirs(args.output_dir, exist_ok=True)
@@ -267,6 +262,7 @@ def main():
         device=args.device,
         instruction=args.instruction,
         adapter_path=args.adapter,
+        max_chunk_width=args.max_chunk_width,
     )
 
     output_path = Path(args.output_dir) / "shard_000.npz"
@@ -278,6 +274,7 @@ def main():
         chunk_indices=np.array([it["chunk_index"] for it in items], dtype=np.int32),
         y_offsets=np.array([it["y_offset"] for it in items], dtype=np.int32),
         tile_heights=np.array([it["height"] for it in items], dtype=np.int32),
+        **_width_metadata(args.max_chunk_width),
     )
 
     logger.info("Saved %d embeddings to %s", len(items), output_path)
