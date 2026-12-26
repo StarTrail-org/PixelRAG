@@ -38,6 +38,21 @@ def _tile_rel(hit: dict) -> str:
     return f"tiles/{hit['article_id']}/{os.path.basename(hit['path'])}"
 
 
+def _check_sources(sources: dict[str, str], hits: list[dict]) -> None:
+    # A rebuild can assign an existing tile path to a different document.
+    # Check even hits without an image: they may be filled in later.
+    for hit in hits:
+        article_id = hit.get("article_id")
+        url = hit.get("url")
+        if article_id is None or not url:
+            continue
+        if sources.setdefault(str(article_id), url) != url:
+            raise ValueError(
+                f"Conflicting sources for article_id {article_id}. "
+                "If the index changed, retry with a new --dump-retrieval directory."
+            )
+
+
 def _record(
     example: dict, hits: list[dict], query_image: str | None, run_metadata: dict
 ) -> dict:
@@ -79,28 +94,34 @@ async def dump_retrieval(
     records_path = os.path.join(out_dir, "records.jsonl")
 
     done: set[str] = set()
+    sources: dict[str, str] = {}
     if os.path.exists(records_path):
         with open(records_path) as f:
-            done = {json.loads(line)["example_id"] for line in f if line.strip()}
-
-    log = open(os.path.join(out_dir, "dump.log"), "a", buffering=1)
-    log.write(
-        f"[{_now()}] run_start task={args.task} n={len(examples)} already_done={len(done)} "
-        f"api={args.local_api_url} top_k={args.retrieval_top_k} nprobe={args.nprobe} "
-        f"commit={run_metadata.get('git_commit')}\n"
-    )
-
-    todo = [ex for ex in examples if ex["id"] not in done]
-    for ex in examples:
-        if ex["id"] in done:
-            log.write(
-                f"[{_now()}] item={ex['id']} status=skip reason=already_in_records\n"
-            )
+            for line in f:
+                if not line.strip():
+                    continue
+                record = json.loads(line)
+                done.add(record["example_id"])
+                _check_sources(sources, record.get("retrieved_images", []))
 
     with (
+        open(os.path.join(out_dir, "dump.log"), "a", buffering=1) as log,
         open(records_path, "a", buffering=1) as rec_f,
         open(os.path.join(out_dir, "missing_tiles.jsonl"), "a", buffering=1) as miss_f,
     ):
+        log.write(
+            f"[{_now()}] run_start task={args.task} n={len(examples)} already_done={len(done)} "
+            f"api={args.local_api_url} top_k={args.retrieval_top_k} nprobe={args.nprobe} "
+            f"commit={run_metadata.get('git_commit')}\n"
+        )
+
+        todo = [ex for ex in examples if ex["id"] not in done]
+        for ex in examples:
+            if ex["id"] in done:
+                log.write(
+                    f"[{_now()}] item={ex['id']} status=skip reason=already_in_records\n"
+                )
+
         for start in range(0, len(todo), CHUNK):
             chunk = todo[start : start + CHUNK]
             for ex in chunk:
@@ -121,6 +142,7 @@ async def dump_retrieval(
                     )
                     continue
 
+                _check_sources(sources, hits)
                 missing = []
                 for h in hits:
                     dst = os.path.join(out_dir, _tile_rel(h))
@@ -168,5 +190,4 @@ async def dump_retrieval(
                 f"[dump] {min(start + CHUNK, len(todo))}/{len(todo)} examples ({elapsed:.1f}s last chunk)"
             )
 
-    log.write(f"[{_now()}] run_end task={args.task}\n")
-    log.close()
+        log.write(f"[{_now()}] run_end task={args.task}\n")
