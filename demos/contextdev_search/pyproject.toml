@@ -1,0 +1,11 @@
+[project]
+name = "pixelrag-contextdev-search-demo"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["pixelrag[pdf]", "httpx>=0.28,<1"]
+
+[dependency-groups]
+dev = ["pytest>=8", "pillow>=10"]
+
+[tool.uv.sources]
+pixelrag = { path = "../.." }
