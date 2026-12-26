@@ -366,10 +366,11 @@ inside `train/` (`cd train && uv sync`). See [`train/README.md`](train/README.md
 
 You don't need to retrain to use the model — the trained adapters are published at
 [`Chrisyichuan/wiki-screenshot-embedding-lora`](https://huggingface.co/Chrisyichuan/wiki-screenshot-embedding-lora/tree/main/lora_vit/ckpt200).
-To embed your pages with one, install `peft`, download the adapter and point the build at it:
+To embed your pages with one, install the indexing, serving and LoRA extras,
+download the adapter and point the build at it:
 
 ```bash
-pip install peft
+pip install 'pixelrag[index,serve,lora]'
 hf download Chrisyichuan/wiki-screenshot-embedding-lora --include "lora_vit/ckpt200/*" --local-dir ./lora
 ```
 
