@@ -378,9 +378,15 @@ embed:
   model: Qwen/Qwen3-VL-Embedding-2B
   device: auto
   adapter: ./lora/lora_vit/ckpt200   # works on cpu, mps and cuda
+  instruction: Retrieve images or text relevant to the user's query.
 ```
 
 Queries need the same adapter: `pixelrag serve --peft-adapter ./lora/lora_vit/ckpt200`.
+
+They need the same `instruction` too. A page and a query are comparable only when both
+were embedded under the same system prompt, so whatever you set here must match the
+`instruction` sent with a search (`--query-instruction` in `eval/`). Leave both unset to
+use the default on each side.
 
 We also release the full training set
 ([`Chrisyichuan/screenshot-training-natural-filtered-v2`](https://huggingface.co/datasets/Chrisyichuan/screenshot-training-natural-filtered-v2)),

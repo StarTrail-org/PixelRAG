@@ -576,6 +576,12 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
             cmd += ["--backend", embed_cfg["backend"]]
     if embed_cfg.get("adapter"):
         cmd += ["--adapter", str(Path(embed_cfg["adapter"]).expanduser())]
+    # Pages and queries must be embedded under the same system prompt to land in
+    # the same space, and the adapter above was evaluated with a non-default one
+    # (see eval/reproduce.sh). Without this the field is silently dropped and the
+    # index is built with the default while queries override it.
+    if embed_cfg.get("instruction"):
+        cmd += ["--instruction", embed_cfg["instruction"]]
     subprocess.run(cmd, check=True)
 
     # Stage 4: Build the configured search index.
