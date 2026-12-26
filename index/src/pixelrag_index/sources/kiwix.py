@@ -439,29 +439,67 @@ class KiwixSource(Source):
     def _cache_path(self) -> Path:
         return Path(str(self.zim_path) + ".articles.json")
 
-    def _load_article_cache(self) -> Optional[list[str]]:
-        cache = self._cache_path()
+    def _read_zim_cache(self, cache: Path):
+        """A ZIM-derived cache's contents, or None if absent, unreadable or stale.
+
+        Both caches here are produced by scanning one ZIM, and the redirect cache
+        keys *positions in the article list* rather than anything stable, so they
+        are meaningful only for the ZIM they came from and only together. The
+        path alone does not identify that ZIM: refreshing a dump in place (same
+        filename, new content) leaves both caches sitting beside it. The article
+        list then lists paths the new ZIM may not have — and kiwix-serve answers
+        a missing path with a 404 body, which renders and chunks like any other
+        short page (see ``_require_kiwix_book``) — while the redirect positions
+        land on whichever articles now occupy them.
+
+        So the ZIM's entry count is stamped into each cache and checked on the way
+        back out. It is what the scans enumerated, it needs no filesystem
+        heuristic, and reading it only opens the archive the source already has.
+        """
         if not cache.exists():
             return None
         try:
             with open(cache, "r") as f:
-                paths = json.load(f)
-            logger.info("Loaded %d articles from cache %s", len(paths), cache)
-            return paths
+                envelope = json.load(f)
         except Exception as e:
-            logger.warning("Failed to load article cache: %s", e)
+            logger.warning("Failed to load %s: %s", cache.name, e)
             return None
+        if not isinstance(envelope, dict) or "entry_count" not in envelope:
+            # Written before the stamp existed: nothing to check it against.
+            logger.info("Cache %s has no ZIM stamp — rebuilding it once", cache.name)
+            return None
+        entry_count = self._get_zim().entry_count
+        if envelope["entry_count"] != entry_count:
+            logger.warning(
+                "Cache %s was built from a ZIM of %s entries, this one has %d — "
+                "rebuilding",
+                cache.name,
+                envelope["entry_count"],
+                entry_count,
+            )
+            return None
+        return envelope.get("data")
 
-    def _save_article_cache(self, paths: list[str]) -> None:
-        cache = self._cache_path()
+    def _write_zim_cache(self, cache: Path, data) -> None:
+        """Write a ZIM-derived cache, stamped with the ZIM it was built from."""
         tmp = cache.with_suffix(".tmp")
         try:
             with open(tmp, "w") as f:
-                json.dump(paths, f)
+                json.dump({"entry_count": self._get_zim().entry_count, "data": data}, f)
             os.replace(tmp, cache)
-            logger.info("Saved article cache (%d paths) to %s", len(paths), cache)
+            logger.info("Saved %s", cache.name)
         except Exception as e:
-            logger.warning("Failed to save article cache: %s", e)
+            logger.warning("Failed to save %s: %s", cache.name, e)
+
+    def _load_article_cache(self) -> Optional[list[str]]:
+        paths = self._read_zim_cache(self._cache_path())
+        if paths is None:
+            return None
+        logger.info("Loaded %d articles from cache %s", len(paths), self._cache_path())
+        return paths
+
+    def _save_article_cache(self, paths: list[str]) -> None:
+        self._write_zim_cache(self._cache_path(), paths)
 
     def _redirects_cache_path(self) -> Path:
         return Path(str(self.zim_path) + ".redirects.json")
@@ -474,14 +512,10 @@ class KiwixSource(Source):
         Cached to ``<zim_path>.redirects.json``.
         """
         cache = self._redirects_cache_path()
-        if cache.exists():
-            try:
-                with open(cache, "r") as f:
-                    redirects = json.load(f)
-                logger.info("Loaded %d redirects from cache %s", len(redirects), cache)
-                return redirects
-            except Exception as e:
-                logger.warning("Failed to load redirects cache: %s", e)
+        cached = self._read_zim_cache(cache)
+        if cached is not None:
+            logger.info("Loaded %d redirects from cache %s", len(cached), cache)
+            return cached
 
         paths = self._build_article_list()
         zim = self._get_zim()
@@ -523,14 +557,7 @@ class KiwixSource(Source):
             100 * len(redirects) / max(len(paths), 1),
         )
 
-        tmp = cache.with_suffix(".tmp")
-        try:
-            with open(tmp, "w") as f:
-                json.dump(redirects, f)
-            os.replace(tmp, cache)
-            logger.info("Saved redirects cache to %s", cache)
-        except Exception as e:
-            logger.warning("Failed to save redirects cache: %s", e)
+        self._write_zim_cache(cache, redirects)
 
         return redirects
 
