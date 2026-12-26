@@ -34,7 +34,7 @@ Chunk embedding (default, recommended):
         page_heights    int32    [N]      — full page height (px)
         viewport_widths int32    [N]      — page render width (px, capped at 875)
         image_hashes    S32      [N]      — MD5 of source PNG (used for dedup & patching)
-        tile_paths      S512     [N]      — absolute path to chunk PNG file
+        tile_paths      S512+    [N]      — UTF-8 path, widened for longer paths
         shard_id        int32    scalar   — shard number
 
     Lookup key: (article_id, tile_index, chunk_index) — lexsorted in output.
@@ -931,7 +931,7 @@ def _embed_tile_infos_with_engine(
     If chunk_height is set, tall tiles are split into chunks of that height.
     If max_pixels is set, images are resized in the I/O threads (overlaps GPU).
     """
-    tile_hashes: list[tuple[TileInfo, str]] = []  # filled by producer
+    tile_hashes: list[tuple[TileInfo | ChunkInfo, str, str]] = []  # filled by producer
     unique_queue: queue.Queue = queue.Queue(maxsize=batch_size * 2)
     producer_error: list[Exception | None] = [None]
 
@@ -951,6 +951,10 @@ def _embed_tile_infos_with_engine(
             except Exception as e:
                 logger.warning("Skipping unreadable image %s: %s", img_path, e)
                 return []
+
+            # Patch mode compares the original file, not the decoded pixels
+            # or the path used to deduplicate chunks in this batch.
+            source_hash = hashlib.md5(raw).hexdigest()
 
             # Chunk tall images into strips (skip if already pre-chunked)
             if chunk_height is not None and not isinstance(ti, ChunkInfo):
@@ -988,7 +992,7 @@ def _embed_tile_infos_with_engine(
                 # Dedup key: use file path for pre-chunked files (avoids
                 # expensive tobytes + MD5 on ~2.7MB raw pixels per chunk)
                 if isinstance(ti, ChunkInfo):
-                    h = img_path  # unique on disk, no hash needed
+                    h = img_path  # unique on disk
                 else:
                     chunk_bytes = chunk_img.tobytes()
                     h = hashlib.md5(chunk_bytes).hexdigest()
@@ -1009,15 +1013,15 @@ def _embed_tile_infos_with_engine(
                     is_new = h not in seen
                     if is_new:
                         seen.add(h)
-                out.append((chunk_ti, h, chunk_img if is_new else None))
+                out.append((chunk_ti, h, source_hash, chunk_img if is_new else None))
             return out
 
         try:
             with ThreadPoolExecutor(max_workers=io_workers) as pool:
                 for items in pool.map(_read_chunk_hash, tile_infos):
-                    for chunk_ti, h, img in items:
+                    for chunk_ti, h, source_hash, img in items:
                         with results_lock:
-                            tile_hashes.append((chunk_ti, h))
+                            tile_hashes.append((chunk_ti, h, source_hash))
                         if img is not None:
                             unique_queue.put((h, img))
         except Exception as exc:
@@ -1154,7 +1158,7 @@ def _embed_tile_infos_with_engine(
     all_tile_paths = []
     all_y_offsets = [] if is_chunk_mode else None
 
-    for ti, h in tile_hashes:
+    for ti, h, source_hash in tile_hashes:
         if h not in hash_to_embedding:
             continue  # embedding failed for this hash
         all_embeddings.append(hash_to_embedding[h])
@@ -1162,16 +1166,16 @@ def _embed_tile_infos_with_engine(
         all_tile_indices.append(ti.tile_index)
         all_page_heights.append(ti.page_height)
         all_viewport_widths.append(ti.viewport_width)
-        all_image_hashes.append(h)
+        all_image_hashes.append(source_hash)
         if is_chunk_mode:
             all_chunk_indices.append(ti.chunk_index)
             all_tile_heights.append(ti.chunk_height)
-            all_tile_paths.append(ti.chunk_path)
+            all_tile_paths.append(ti.chunk_path.encode())
             all_y_offsets.append(ti.y_offset)
         else:
             all_chunk_indices.append(ti.chunk_index)
             all_tile_heights.append(ti.tile_height)
-            all_tile_paths.append(ti.tile_path)
+            all_tile_paths.append(ti.tile_path.encode())
 
     if not all_embeddings:
         logger.warning("GPU %d: no embeddings after expansion", gpu_id)
@@ -1180,6 +1184,8 @@ def _embed_tile_infos_with_engine(
     suffix = f"_{task_id}" if task_id else ""
     partial_path = os.path.join(result_dir, f"partial_gpu{gpu_id}{suffix}.npz")
     t_write0 = time.time()
+    # Preserve S512 for ordinary shards. NumPy silently truncates longer paths.
+    path_bytes = max(512, max(map(len, all_tile_paths)))
     extra_arrays = {}
     if is_chunk_mode:
         extra_arrays["y_offsets"] = np.array(all_y_offsets, dtype=np.int32)
@@ -1194,7 +1200,7 @@ def _embed_tile_infos_with_engine(
         viewport_widths=np.array(all_viewport_widths, dtype=np.int32),
         tile_heights=np.array(all_tile_heights, dtype=np.int32),
         image_hashes=np.array(all_image_hashes, dtype="S32"),
-        tile_paths=np.array(all_tile_paths, dtype="S512"),
+        tile_paths=np.array(all_tile_paths, dtype=f"S{path_bytes}"),
         **extra_arrays,
     )
     write_s = time.time() - t_write0
@@ -2314,7 +2320,7 @@ def diff_shard_hashes(
     # Load stored index
     logger.info("Loading existing npz: %s", npz_path)
     data = np.load(npz_path)
-    stored_paths = data["tile_paths"]  # S512
+    stored_paths = data["tile_paths"]
     stored_hashes = data["image_hashes"]  # S32
     logger.info(
         "Loaded %d stored embeddings in %.1fs", len(stored_paths), time.time() - t0
