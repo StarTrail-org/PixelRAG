@@ -277,6 +277,11 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
         ingest_cfg.setdefault("wait_network_idle", True)
     embed_cfg = config.get("embed", {})
     device = embed_cfg.get("device", "cpu")
+    width = embed_cfg.get("max_chunk_width")
+    if width is not None and (not isinstance(width, int) or width < 28):
+        raise ValueError(
+            "embed.max_chunk_width must be an integer of at least 28 pixels"
+        )
 
     if force:
         for d in (tiles_dir, embeddings_dir):
@@ -637,6 +642,8 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
             cmd += ["--model", embed_cfg["model"]]
         if "backend" in embed_cfg:
             cmd += ["--backend", embed_cfg["backend"]]
+    if width is not None:
+        cmd += ["--max-chunk-width", str(width)]
     if embed_cfg.get("adapter"):
         cmd += ["--adapter", str(Path(embed_cfg["adapter"]).expanduser())]
     # Pages and queries must be embedded under the same system prompt to land in

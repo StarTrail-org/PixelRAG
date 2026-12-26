@@ -61,3 +61,17 @@ def test_build_without_an_instruction_leaves_the_embedder_default(
     """An absent field must not become an empty system prompt."""
     cmd = _embed_command(tmp_path, monkeypatch, {"device": "cpu", **embed_cfg})
     assert "--instruction" not in cmd
+
+
+@pytest.mark.parametrize("device", ["cpu", "mps", "auto", "cuda"])
+def test_build_passes_max_chunk_width_to_embedder(tmp_path, monkeypatch, device):
+    cmd = _embed_command(
+        tmp_path, monkeypatch, {"device": device, "max_chunk_width": 1400}
+    )
+    assert cmd[cmd.index("--max-chunk-width") + 1] == "1400"
+
+
+@pytest.mark.parametrize("width", [0, -1, 27, 875.5, True])
+def test_build_rejects_invalid_width_before_rendering(tmp_path, monkeypatch, width):
+    with pytest.raises(ValueError, match="max_chunk_width"):
+        _embed_command(tmp_path, monkeypatch, {"max_chunk_width": width})
