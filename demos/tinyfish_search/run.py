@@ -1,4 +1,4 @@
-"""Find web pages with TinySearch, fetch their text, optionally render screenshots."""
+"""Find pages with TinySearch, then pair each page's text with its screenshot tiles."""
 
 import argparse
 import asyncio
@@ -59,14 +59,27 @@ def api_error(response: httpx.Response) -> RuntimeError:
     return RuntimeError(f"TinyFish returned HTTP {response.status_code}{detail}")
 
 
+NAT64_PREFIXES = (
+    ipaddress.ip_network("64:ff9b::/96"),
+    ipaddress.ip_network("64:ff9b:1::/48"),
+)
+
+
+def routable(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Global unicast only: no multicast, no NAT64 wrapping of another address."""
+    if not ip.is_global or ip.is_multicast:
+        return False
+    return not (ip.version == 6 and any(ip in net for net in NAT64_PREFIXES))
+
+
 def global_address(address: str) -> bool:
     """True for a globally routable IP address, in any spelling the resolver accepts."""
     try:
-        return ipaddress.ip_address(address.split("%", 1)[0]).is_global
+        return routable(ipaddress.ip_address(address.split("%", 1)[0]))
     except ValueError:
         pass
     try:  # IPv4 shorthands such as 127.1, 2130706433 or 0x7f000001
-        return ipaddress.ip_address(socket.inet_aton(address)).is_global
+        return routable(ipaddress.ip_address(socket.inet_aton(address)))
     except OSError:
         return False
 
@@ -146,19 +159,27 @@ async def public_final_url(client: httpx.AsyncClient, url: str) -> str | None:
     return None
 
 
-async def public_urls(urls: list[str]) -> list[str]:
-    """The final URL of each page whose whole redirect chain stays public."""
-    async with page_client() as client:
-        finals = [await public_final_url(client, url) for url in urls]
-    return [url for url in finals if url]
+def parse_url(url: str):
+    """Split a URL, or None if it is malformed or its host is not encodable."""
+    try:
+        parsed = urlsplit(url)
+        if parsed.hostname:
+            parsed.hostname.encode("idna")
+        return parsed
+    except (ValueError, UnicodeError):
+        return None
 
 
 def select_results(data: dict, limit: int) -> list[dict]:
     """Keep distinct public HTTP(S) pages in the server's relevance order."""
     selected, seen = [], set()
     for result in data.get("results", []):
+        if not isinstance(result, dict):
+            continue
         url = result.get("url", "")
-        parsed = urlsplit(url)
+        parsed = parse_url(url) if isinstance(url, str) else None
+        if parsed is None:
+            continue
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
             continue
         if parsed.username or parsed.password or url in seen:
@@ -229,7 +250,13 @@ async def search_pages(query: str, limit: int, fetch: bool) -> dict:
             raise RuntimeError("Search returned no usable HTTP(S) pages")
         fetched = None
         if fetch:
-            fetched = await fetch_pages(client, [r["url"] for r in selected])
+            urls = [r["url"] for r in selected]
+            try:
+                fetched = await fetch_pages(client, urls)
+            except (RuntimeError, httpx.HTTPError, ValueError) as error:
+                # Keep the search results; record why the fetch failed.
+                reason = str(error) or type(error).__name__
+                fetched = [{"url": url, "error": reason} for url in urls]
         return {
             "query": query,
             "selected": selected,
@@ -238,34 +265,70 @@ async def search_pages(query: str, limit: int, fetch: bool) -> dict:
         }
 
 
-def render_pages(results: list[dict], output: Path) -> list[str]:
-    """Feed selected URLs into PixelRAG's public renderer.
+def render_pages(results: list[dict], output: Path) -> list[dict]:
+    """Feed selected URLs into PixelRAG's public renderer, one record per page.
 
     Right before the handoff, each URL's redirect chain is followed and every hop
-    must resolve to public addresses; the renderer gets the final URLs.
+    must resolve to public addresses; the renderer gets the final URLs. A page that
+    fails the check keeps its place with an error instead of tiles.
     """
     from pixelrag_render.render import render_urls
 
-    urls = asyncio.run(public_urls([result["url"] for result in results]))
-    if not urls:
+    async def finals() -> list[str | None]:
+        async with page_client() as client:
+            return [await public_final_url(client, r["url"]) for r in results]
+
+    records = [{"url": r["url"]} for r in results]
+    targets = []
+    for index, final in enumerate(asyncio.run(finals())):
+        if final:
+            records[index]["final_url"] = final
+            targets.append(index)
+        else:
+            records[index]["error"] = "not reachable at a public address"
+    if not targets:
         raise RuntimeError("No selected page resolves to a public address")
     directories = render_urls(
-        urls,
+        [records[i]["final_url"] for i in targets],
         output / "tiles" / uuid.uuid4().hex,
-        stems=[f"page-{i:02d}" for i in range(len(urls))],
+        stems=[f"page-{i:02d}" for i in targets],
         workers=1,
         wait_network_idle=True,
     )
-    tiles = [
-        str(tile)
-        for directory in directories
-        for tile in sorted(Path(directory).glob("tile_*.jpg"))
-    ]
-    if not tiles:
+    for index, directory in zip(targets, directories):
+        records[index]["tiles"] = [
+            str(tile) for tile in sorted(Path(directory).glob("tile_*.jpg"))
+        ]
+    if not any(record.get("tiles") for record in records):
         raise RuntimeError(
             "PixelRAG produced no screenshot tiles; check Chrome and page access"
         )
-    return tiles
+    return records
+
+
+def pair_pages(result: dict) -> list[dict]:
+    """One entry per selected page: snippet, TinyFetch text and screenshot tiles."""
+    fetched = result.get("fetch") or []
+    renders = result.get("renders") or []
+    pages = []
+    for index, page in enumerate(result["selected"]):
+        entry = {
+            "url": page["url"],
+            "title": page.get("title"),
+            "snippet": page.get("snippet"),
+        }
+        if index < len(fetched):
+            text = fetched[index]
+            entry["text"] = text.get("text")
+            if text.get("error"):
+                entry["fetch_error"] = text["error"]
+        if index < len(renders):
+            render = renders[index]
+            entry["tiles"] = render.get("tiles", [])
+            if render.get("error"):
+                entry["render_error"] = render["error"]
+        pages.append(entry)
+    return pages
 
 
 def main() -> None:
@@ -291,13 +354,16 @@ def main() -> None:
     result = asyncio.run(search_pages(args.query, args.limit, args.fetch))
     args.output.mkdir(parents=True, exist_ok=True)
     manifest = args.output / "results.json"
+    result["pages"] = pair_pages(result)
     manifest.write_text(json.dumps(result, indent=2) + "\n")
     for page in result["selected"]:
         print(f"{page.get('title') or page['url']}\n  {page['url']}")
     if args.render:
-        result["tiles"] = render_pages(result["selected"], args.output)
+        result["renders"] = render_pages(result["selected"], args.output)
+        result["pages"] = pair_pages(result)
         manifest.write_text(json.dumps(result, indent=2) + "\n")
-        print(f"Rendered {len(result['tiles'])} tiles")
+        tiles = sum(len(r.get("tiles", [])) for r in result["renders"])
+        print(f"Rendered {tiles} tiles")
     print(f"Saved {manifest}")
 
 

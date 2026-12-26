@@ -243,7 +243,12 @@ def test_redirects_are_checked_hop_by_hop(monkeypatch, resolver):
         "https://loop.example/",
         "https://blocked.example/",
     ]
-    assert asyncio.run(run.public_urls(urls)) == ["https://b.example/final"]
+
+    async def finals():
+        async with run.page_client() as client:
+            return [await run.public_final_url(client, url) for url in urls]
+
+    assert asyncio.run(finals()) == ["https://b.example/final", None, None, None, None]
 
 
 def test_render_refuses_when_nothing_is_public(monkeypatch, tmp_path):
@@ -259,30 +264,158 @@ def test_render_refuses_when_nothing_is_public(monkeypatch, tmp_path):
 def test_public_renderer_handoff(monkeypatch, tmp_path):
     from pixelrag_render import render
 
-    routes = {"https://docs.python.org/3/": (200, None)}
+    routes = {
+        "https://docs.python.org/3/": (200, None),
+        "https://blocked.example/": (403, None),
+        "https://peps.python.org/": (301, "https://peps.python.org/index"),
+        "https://peps.python.org/index": (200, None),
+    }
     monkeypatch.setattr(run, "page_client", pages(routes))
 
     captures = []
 
     def render_urls(urls, output, **kwargs):
-        assert urls == ["https://docs.python.org/3/"]
+        assert urls == ["https://docs.python.org/3/", "https://peps.python.org/index"]
         assert output.parent == tmp_path / "tiles"
         assert output not in captures
         captures.append(output)
-        assert kwargs == {"stems": ["page-00"], "workers": 1, "wait_network_idle": True}
-        directory = Path(output) / "page-00.png.tiles"
-        directory.mkdir(parents=True)
-        (directory / "tile_0000.jpg").write_bytes(b"fixture")
-        return [directory]
+        # Stems keep each page's position, so page-02 is still result three.
+        assert kwargs == {
+            "stems": ["page-00", "page-02"],
+            "workers": 1,
+            "wait_network_idle": True,
+        }
+        directories = []
+        for stem in kwargs["stems"]:
+            directory = Path(output) / f"{stem}.png.tiles"
+            directory.mkdir(parents=True)
+            (directory / "tile_0000.jpg").write_bytes(b"fixture")
+            directories.append(directory)
+        return directories
 
     monkeypatch.setattr(render, "render_urls", render_urls)
-    paths = run.render_pages([{"url": "https://docs.python.org/3/"}], tmp_path)
-    assert len(paths) == 1 and Path(paths[0]).is_file()
+    selected = [
+        {"url": "https://docs.python.org/3/"},
+        {"url": "https://blocked.example/"},
+        {"url": "https://peps.python.org/"},
+    ]
+    records = run.render_pages(selected, tmp_path)
+    assert [r["url"] for r in records] == [s["url"] for s in selected]
+    assert records[1] == {
+        "url": "https://blocked.example/",
+        "error": "not reachable at a public address",
+    }
+    assert records[2]["final_url"] == "https://peps.python.org/index"
+    assert all(Path(t).is_file() for r in (records[0], records[2]) for t in r["tiles"])
+    assert "page-02" in records[2]["tiles"][0]
     # A prior longer page must not add stale tiles to a later capture's manifest.
-    (Path(paths[0]).parent / "tile_0001.jpg").write_bytes(b"old page")
-    new_paths = run.render_pages([{"url": "https://docs.python.org/3/"}], tmp_path)
-    assert len(new_paths) == 1 and new_paths[0] != paths[0]
+    (Path(records[0]["tiles"][0]).parent / "tile_0001.jpg").write_bytes(b"old")
+    again = run.render_pages(selected, tmp_path)
+    assert len(again[0]["tiles"]) == 1 and again[0]["tiles"] != records[0]["tiles"]
 
     monkeypatch.setattr(render, "render_urls", lambda *args, **kwargs: [])
     with pytest.raises(RuntimeError, match="no screenshot tiles"):
-        run.render_pages([{"url": "https://docs.python.org/3/"}], tmp_path)
+        run.render_pages(selected, tmp_path)
+
+
+def test_page_requests_carry_no_tinyfish_headers(monkeypatch):
+    seen = []
+
+    def respond(request):
+        seen.append(request)
+        return httpx.Response(200)
+
+    client_type = httpx.AsyncClient
+    monkeypatch.setattr(
+        run.httpx,
+        "AsyncClient",
+        lambda **kw: client_type(transport=httpx.MockTransport(respond), **kw),
+    )
+
+    async def check():
+        async with run.page_client() as client:
+            return await run.public_final_url(client, "https://example.org/")
+
+    assert asyncio.run(check()) == "https://example.org/"
+    assert "X-API-Key" not in seen[0].headers
+    assert "X-TF-Client-Name" not in seen[0].headers
+
+
+def test_pair_pages_lines_up_text_and_tiles():
+    result = {
+        "selected": [
+            {"url": "https://a.example/", "title": "A", "snippet": "a"},
+            {"url": "https://b.example/", "title": "B", "snippet": "b"},
+        ],
+        "fetch": [
+            {"url": "https://a.example/", "text": "alpha"},
+            {"url": "https://b.example/", "error": "page_not_found"},
+        ],
+        "renders": [
+            {"url": "https://a.example/", "tiles": ["t0.jpg"]},
+            {"url": "https://b.example/", "error": "not reachable at a public address"},
+        ],
+    }
+    assert run.pair_pages(result) == [
+        {
+            "url": "https://a.example/",
+            "title": "A",
+            "snippet": "a",
+            "text": "alpha",
+            "tiles": ["t0.jpg"],
+        },
+        {
+            "url": "https://b.example/",
+            "title": "B",
+            "snippet": "b",
+            "text": None,
+            "fetch_error": "page_not_found",
+            "tiles": [],
+            "render_error": "not reachable at a public address",
+        },
+    ]
+    assert run.pair_pages({"selected": result["selected"], "fetch": None})[0] == {
+        "url": "https://a.example/",
+        "title": "A",
+        "snippet": "a",
+    }
+
+
+def test_fetch_outage_keeps_search_results(monkeypatch):
+    requests = []
+    client_type = httpx.AsyncClient
+    respond = tinyfish_fixture(requests)
+
+    def outage(request):
+        if request.url.host == "api.fetch.tinyfish.ai":
+            return httpx.Response(429, json={"error": {"code": "RATE_LIMITED"}})
+        return respond(request)
+
+    monkeypatch.setattr(
+        run.httpx,
+        "AsyncClient",
+        lambda **kw: client_type(transport=httpx.MockTransport(outage), **kw),
+    )
+    data = asyncio.run(run.search_pages("Python language documentation", 2, True))
+    assert len(data["selected"]) == 2
+    assert all("429" in page["error"] for page in data["fetch"])
+
+
+@pytest.mark.parametrize(
+    "host", ["224.0.0.1", "[64:ff9b::7f00:1]", "[64:ff9b::a9fe:a9fe]"]
+)
+def test_multicast_and_nat64_are_not_public(host):
+    assert run.select_results({"results": [{"url": f"http://{host}/"}]}, 1) == []
+
+
+def test_malformed_results_are_skipped():
+    data = {
+        "results": [
+            "not a dict",
+            {"url": None},
+            {"url": "http://[bad/"},
+            {"url": "http://a..b/"},
+            {"url": "https://ok.example/"},
+        ]
+    }
+    assert run.select_results(data, 3) == [{"url": "https://ok.example/"}]
