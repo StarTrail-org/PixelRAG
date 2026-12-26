@@ -16,7 +16,7 @@ SEARCH_URL = "https://api.search.tinyfish.ai/"
 FETCH_URL = "https://api.fetch.tinyfish.ai"
 CLIENT_NAME = "PixelRAG"
 USER_AGENT = "PixelRAG/tinyfish-search-demo (https://github.com/StarTrail-org/PixelRAG)"
-FETCH_MAX_CHARS = 5000
+FETCH_MAX_CHARS = 20000
 MAX_QUERY_CHARS = 2000
 MAX_REDIRECTS = 5
 
@@ -152,7 +152,7 @@ async def public_final_url(client: httpx.AsyncClient, url: str) -> str | None:
                     return url if response.is_success else None
                 location = response.headers.get("location")
                 url = str(response.url.join(location)) if location else ""
-        except httpx.HTTPError:
+        except (httpx.HTTPError, httpx.InvalidURL):
             return None
         if not url:
             return None
@@ -165,6 +165,7 @@ def parse_url(url: str):
         parsed = urlsplit(url)
         if parsed.hostname:
             parsed.hostname.encode("idna")
+        _ = parsed.port  # ValueError for a non-numeric or out-of-range port
         return parsed
     except (ValueError, UnicodeError):
         return None
@@ -173,7 +174,7 @@ def parse_url(url: str):
 def select_results(data: dict, limit: int) -> list[dict]:
     """Keep distinct public HTTP(S) pages in the server's relevance order."""
     selected, seen = [], set()
-    for result in data.get("results", []):
+    for result in data.get("results") or []:
         if not isinstance(result, dict):
             continue
         url = result.get("url", "")
@@ -221,6 +222,8 @@ async def fetch_pages(client: httpx.AsyncClient, urls: list[str]) -> list[dict]:
                 "final_url": page.get("final_url"),
                 "title": page.get("title"),
                 "text": text[:FETCH_MAX_CHARS],
+                "text_chars": len(text),
+                "truncated": len(text) > FETCH_MAX_CHARS,
             }
         for error in data.get("errors", []):
             if isinstance(error, dict):
@@ -295,9 +298,16 @@ def render_pages(results: list[dict], output: Path) -> list[dict]:
         workers=1,
         wait_network_idle=True,
     )
-    for index, directory in zip(targets, directories):
+    # render_urls returns only pages it captured; match them by stem.
+    by_name = {Path(directory).name: Path(directory) for directory in directories}
+    for index in targets:
+        directory = by_name.get(f"page-{index:02d}.png.tiles")
+        if directory is None:
+            records[index]["tiles"] = []
+            records[index]["error"] = "PixelRAG could not capture this page"
+            continue
         records[index]["tiles"] = [
-            str(tile) for tile in sorted(Path(directory).glob("tile_*.jpg"))
+            str(tile) for tile in sorted(directory.glob("tile_*.jpg"))
         ]
     if not any(record.get("tiles") for record in records):
         raise RuntimeError(

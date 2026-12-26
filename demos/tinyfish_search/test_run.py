@@ -131,7 +131,8 @@ def test_search_and_fetch(monkeypatch):
     assert data["search"] == SEARCH["results"]
     assert [page["url"] for page in data["fetch"]] == urls
     assert data["fetch"][0]["text"].startswith("Welcome to Python")
-    assert len(data["fetch"][0]["text"]) == run.FETCH_MAX_CHARS
+    assert len(data["fetch"][0]["text"]) == len("Welcome to Python ") + 6000
+    assert data["fetch"][0]["truncated"] is False
     assert len(requests) == 2
     assert json.loads(requests[1].content)["urls"] == urls
 
@@ -408,13 +409,43 @@ def test_multicast_and_nat64_are_not_public(host):
     assert run.select_results({"results": [{"url": f"http://{host}/"}]}, 1) == []
 
 
+def test_long_pages_are_marked_truncated(monkeypatch):
+    monkeypatch.setattr(run, "FETCH_MAX_CHARS", 100)
+    data, _ = run_search(monkeypatch)
+    page = data["fetch"][0]
+    assert len(page["text"]) == 100
+    assert page["truncated"] is True and page["text_chars"] > 100
+
+
+def test_uncaptured_page_gets_an_error_not_a_neighbours_tiles(monkeypatch, tmp_path):
+    from pixelrag_render import render
+
+    routes = {"https://a.example/": (200, None), "https://b.example/": (200, None)}
+    monkeypatch.setattr(run, "page_client", pages(routes))
+
+    def render_urls(urls, output, **kwargs):
+        directory = Path(output) / "page-01.png.tiles"  # page-00 failed to capture
+        directory.mkdir(parents=True)
+        (directory / "tile_0000.jpg").write_bytes(b"fixture")
+        return [directory]
+
+    monkeypatch.setattr(render, "render_urls", render_urls)
+    records = run.render_pages(
+        [{"url": "https://a.example/"}, {"url": "https://b.example/"}], tmp_path
+    )
+    assert records[0]["tiles"] == [] and "could not capture" in records[0]["error"]
+    assert "page-01" in records[1]["tiles"][0]
+
+
 def test_malformed_results_are_skipped():
+    assert run.select_results({"results": None}, 1) == []
     data = {
         "results": [
             "not a dict",
             {"url": None},
             {"url": "http://[bad/"},
             {"url": "http://a..b/"},
+            {"url": "https://example.org:abc/"},
             {"url": "https://ok.example/"},
         ]
     }

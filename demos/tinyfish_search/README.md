@@ -18,13 +18,18 @@ uv run --project demos/tinyfish_search python demos/tinyfish_search/run.py \
   "transformer model benchmark results table" --limit 2 --fetch
 ```
 
+Add `--render` to the same command (after the Chrome setup below) to get the
+side-by-side comparison.
+
 The demo calls TinySearch (`GET https://api.search.tinyfish.ai/`) and, with
 `--fetch`, TinyFetch (`POST https://api.fetch.tinyfish.ai`, markdown format) for
 the selected pages. The key goes only to those two hosts, in the `X-API-Key`
 header, and the demo names itself with `X-TF-Client-Name: PixelRAG`. It saves
 ranked source URLs and search snippets in
-`demos/tinyfish_search/output/results.json`; `--fetch` adds the first 5,000
-characters of each selected page. A page TinyFetch could not read, or a fetch
+`demos/tinyfish_search/output/results.json`; `--fetch` adds each selected page's
+markdown, capped at 20,000 characters; `text_chars` and `truncated` say when the
+cap cut a page, so a table missing from `text` is not mistaken for one the
+extractor dropped. A page TinyFetch could not read, or a fetch
 that failed outright (for example a rate limit), is recorded with its error and
 the search results are kept.
 
