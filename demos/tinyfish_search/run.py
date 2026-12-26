@@ -161,6 +161,8 @@ async def public_final_url(client: httpx.AsyncClient, url: str) -> str | None:
 
 def parse_url(url: str):
     """Split a URL, or None if it is malformed or its host is not encodable."""
+    if any(ord(ch) < 32 or ord(ch) == 127 for ch in url):
+        return None
     try:
         parsed = urlsplit(url)
         if parsed.hostname:
@@ -213,7 +215,9 @@ async def fetch_pages(client: httpx.AsyncClient, urls: list[str]) -> list[dict]:
         if response.status_code != 200:
             raise api_error(response)
         data = response.json()
-        for page in data.get("results", []):
+        if not isinstance(data, dict):
+            raise ValueError("TinyFetch returned an unexpected response")
+        for page in data.get("results") or []:
             if not isinstance(page, dict):
                 continue
             text = page.get("text") or ""
@@ -225,7 +229,7 @@ async def fetch_pages(client: httpx.AsyncClient, urls: list[str]) -> list[dict]:
                 "text_chars": len(text),
                 "truncated": len(text) > FETCH_MAX_CHARS,
             }
-        for error in data.get("errors", []):
+        for error in data.get("errors") or []:
             if isinstance(error, dict):
                 pages[error.get("url", "")] = {
                     "url": error.get("url", ""),
@@ -248,6 +252,8 @@ async def search_pages(query: str, limit: int, fetch: bool) -> dict:
         if response.status_code != 200:
             raise api_error(response)
         search = response.json()
+        if not isinstance(search, dict):
+            search = {}
         selected = select_results(search, limit)
         if not selected:
             raise RuntimeError("Search returned no usable HTTP(S) pages")
@@ -263,7 +269,7 @@ async def search_pages(query: str, limit: int, fetch: bool) -> dict:
         return {
             "query": query,
             "selected": selected,
-            "search": search.get("results", []),
+            "search": search.get("results") or [],
             "fetch": fetched,
         }
 
@@ -290,7 +296,7 @@ def render_pages(results: list[dict], output: Path) -> list[dict]:
         else:
             records[index]["error"] = "not reachable at a public address"
     if not targets:
-        raise RuntimeError("No selected page resolves to a public address")
+        return records
     directories = render_urls(
         [records[i]["final_url"] for i in targets],
         output / "tiles" / uuid.uuid4().hex,
@@ -309,11 +315,16 @@ def render_pages(results: list[dict], output: Path) -> list[dict]:
         records[index]["tiles"] = [
             str(tile) for tile in sorted(directory.glob("tile_*.jpg"))
         ]
-    if not any(record.get("tiles") for record in records):
-        raise RuntimeError(
-            "PixelRAG produced no screenshot tiles; check Chrome and page access"
-        )
     return records
+
+
+def render_failure(records: list[dict]) -> str | None:
+    """Why a render produced nothing, or None if any page has tiles."""
+    if any(record.get("tiles") for record in records):
+        return None
+    if not any("final_url" in record for record in records):
+        return "No selected page resolves to a public address"
+    return "PixelRAG produced no screenshot tiles; check Chrome and page access"
 
 
 def pair_pages(result: dict) -> list[dict]:
@@ -372,6 +383,9 @@ def main() -> None:
         result["renders"] = render_pages(result["selected"], args.output)
         result["pages"] = pair_pages(result)
         manifest.write_text(json.dumps(result, indent=2) + "\n")
+        failure = render_failure(result["renders"])
+        if failure:
+            raise SystemExit(f"{failure} (per-page errors saved in {manifest})")
         tiles = sum(len(r.get("tiles", [])) for r in result["renders"])
         print(f"Rendered {tiles} tiles")
     print(f"Saved {manifest}")

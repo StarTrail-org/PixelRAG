@@ -258,8 +258,11 @@ def test_render_refuses_when_nothing_is_public(monkeypatch, tmp_path):
     routes = {"https://c.example/": (302, "http://0x7f000001/")}
     monkeypatch.setattr(run, "page_client", pages(routes))
     monkeypatch.setattr(render, "render_urls", lambda *a, **k: pytest.fail("rendered"))
-    with pytest.raises(RuntimeError, match="public address"):
-        run.render_pages([{"url": "https://c.example/"}], tmp_path)
+    records = run.render_pages([{"url": "https://c.example/"}], tmp_path)
+    assert records == [
+        {"url": "https://c.example/", "error": "not reachable at a public address"}
+    ]
+    assert "public address" in run.render_failure(records)
 
 
 def test_public_renderer_handoff(monkeypatch, tmp_path):
@@ -315,8 +318,10 @@ def test_public_renderer_handoff(monkeypatch, tmp_path):
     assert len(again[0]["tiles"]) == 1 and again[0]["tiles"] != records[0]["tiles"]
 
     monkeypatch.setattr(render, "render_urls", lambda *args, **kwargs: [])
-    with pytest.raises(RuntimeError, match="no screenshot tiles"):
-        run.render_pages(selected, tmp_path)
+    records = run.render_pages(selected, tmp_path)
+    assert all(not r.get("tiles") for r in records)
+    assert "no screenshot tiles" in run.render_failure(records)
+    assert run.render_failure(again) is None
 
 
 def test_page_requests_carry_no_tinyfish_headers(monkeypatch):
@@ -437,6 +442,27 @@ def test_uncaptured_page_gets_an_error_not_a_neighbours_tiles(monkeypatch, tmp_p
     assert "page-01" in records[1]["tiles"][0]
 
 
+@pytest.mark.parametrize("body", [{"results": None, "errors": None}, ["not", "a dict"]])
+def test_odd_fetch_bodies_keep_search_results(monkeypatch, body):
+    requests = []
+    client_type = httpx.AsyncClient
+    respond = tinyfish_fixture(requests)
+
+    def odd(request):
+        if request.url.host == "api.fetch.tinyfish.ai":
+            return httpx.Response(200, json=body)
+        return respond(request)
+
+    monkeypatch.setattr(
+        run.httpx,
+        "AsyncClient",
+        lambda **kw: client_type(transport=httpx.MockTransport(odd), **kw),
+    )
+    data = asyncio.run(run.search_pages("Python language documentation", 2, True))
+    assert len(data["selected"]) == 2
+    assert all("error" in page for page in data["fetch"])
+
+
 def test_malformed_results_are_skipped():
     assert run.select_results({"results": None}, 1) == []
     data = {
@@ -446,6 +472,7 @@ def test_malformed_results_are_skipped():
             {"url": "http://[bad/"},
             {"url": "http://a..b/"},
             {"url": "https://example.org:abc/"},
+            {"url": "http://exa\x00mple.com/"},
             {"url": "https://ok.example/"},
         ]
     }
