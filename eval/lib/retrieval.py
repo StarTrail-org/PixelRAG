@@ -2439,7 +2439,12 @@ class LocalAPIRetriever(BaseRetriever):
 
                 with open(img_path, "rb") as f:
                     query_dict["image"] = base64.b64encode(f.read()).decode()
-        payload = {"queries": [query_dict], "n_docs": self.top_k}
+        # Match prefetch when the reader cannot access the server's files.
+        payload = {
+            "queries": [query_dict],
+            "n_docs": self.top_k,
+            "include_images": True,
+        }
         if self.nprobe is not None:
             payload["nprobe"] = self.nprobe
         if self.query_instruction is not None:
@@ -3393,18 +3398,18 @@ class HybridRetriever(BaseRetriever):
         keep_k = self.reader_top_k if self.reader_top_k is not None else self.top_k
         top = merged[:keep_k]
 
-        images: list[tuple[str, float]] = []
+        # Resolve the selected tiles just as in image-only retrieval. The
+        # reader may have its own shard layout or no shared filesystem.
+        selected_images = LocalAPIRetriever._hits_to_result(
+            [hit for _, modality, hit in top if modality == "image"], self.tiles_dir
+        )
         passages: list[str] = []
         urls: list[str] = []
         seen_urls: set[str] = set()
 
-        for score, modality, hit in top:
+        for _, modality, hit in top:
             url = hit.get("url", "")
-            if modality == "image":
-                path = hit.get("path", "")
-                if path and os.path.exists(path):
-                    images.append((path, score))
-            else:  # text
+            if modality == "text":
                 title = hit.get("title", "")
                 text = hit.get("text", "")
                 if text:
@@ -3416,7 +3421,8 @@ class HybridRetriever(BaseRetriever):
 
         return RetrievalResult(
             text="\n\n".join(passages) if passages else None,
-            images=images,
+            images=selected_images.images,
+            image_urls=selected_images.image_urls,
             source_url=", ".join(urls) if urls else None,
             retrieval_type="hybrid",
         )
