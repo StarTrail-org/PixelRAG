@@ -53,7 +53,7 @@ def empty_page(monkeypatch):
 
 def test_unreadable_page_reports_the_cause(unreachable, caplog):
     with caplog.at_level(logging.WARNING, logger="pixelrag_index.sources.crawl"):
-        assert _fetch_links(START) == []
+        assert _fetch_links(START) == (START, [])
     assert START in caplog.text
     # The cause, not just the fact — this is what distinguishes it from a
     # site that genuinely has one page.
@@ -62,7 +62,7 @@ def test_unreadable_page_reports_the_cause(unreachable, caplog):
 
 def test_a_page_with_no_links_is_not_reported_as_a_failure(empty_page, caplog):
     with caplog.at_level(logging.WARNING, logger="pixelrag_index.sources.crawl"):
-        assert _fetch_links(START) == []
+        assert _fetch_links(START) == (START, [])
     assert caplog.text == ""
 
 

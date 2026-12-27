@@ -45,23 +45,23 @@ def page(monkeypatch):
 
 def test_named_entity_becomes_a_real_ampersand(page):
     page('<a href="/blog?page=2&amp;sort=date">next</a>')
-    assert _fetch_links(BASE) == ["https://example.com/blog?page=2&sort=date"]
+    assert _fetch_links(BASE)[1] == ["https://example.com/blog?page=2&sort=date"]
 
 
 def test_numeric_entity_becomes_a_real_ampersand(page):
     page('<a href="/search?q=a&#38;b=2">next</a>')
-    assert _fetch_links(BASE) == ["https://example.com/search?q=a&b=2"]
+    assert _fetch_links(BASE)[1] == ["https://example.com/search?q=a&b=2"]
 
 
 def test_a_bare_ampersand_is_left_alone(page):
     # Invalid HTML but widespread; it already meant "&" and must stay one.
     page('<a href="/blog?page=2&sort=date">next</a>')
-    assert _fetch_links(BASE) == ["https://example.com/blog?page=2&sort=date"]
+    assert _fetch_links(BASE)[1] == ["https://example.com/blog?page=2&sort=date"]
 
 
 def test_links_without_entities_are_untouched(page):
     page('<a href="/plain">a</a><a href="/p%20q">b</a>')
-    assert _fetch_links(BASE) == [
+    assert _fetch_links(BASE)[1] == [
         "https://example.com/plain",
         "https://example.com/p%20q",
     ]

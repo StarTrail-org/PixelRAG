@@ -71,7 +71,7 @@ def _mock_links(url):
         "https://example.com/blog": ["/blog/post-1", "/blog/post-2"],
         "https://example.com/about/history": ["/about/history/2020"],
     }
-    return graph.get(url, [])
+    return url, graph.get(url, [])
 
 
 @pytest.fixture
@@ -150,7 +150,7 @@ def test_url_not_mangled_by_config():
             "max_depth": 0,
         }
     }
-    with patch("pixelrag_index.sources.crawl._fetch_links", return_value=[]):
+    with patch("pixelrag_index.sources.crawl._fetch_links", return_value=("", [])):
         source = make_source(config)
     assert source.start_url == "https://comprinno.net"
     assert source.domain == "comprinno.net"
