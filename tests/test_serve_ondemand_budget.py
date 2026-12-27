@@ -27,7 +27,8 @@ class _CountingOnDemand:
         self.cached = cached or set()
         self.renders = 0
 
-    def cached_chunk_path(self, article_id, tile_index, chunk_index):
+    def cached_chunk_path(self, article_id, title, tile_index, chunk_index):
+        assert title == f"Article_{article_id}"
         return f"/cached/{article_id}.png" if article_id in self.cached else None
 
     def chunk_path(self, article_id, title, tile_index, chunk_index):

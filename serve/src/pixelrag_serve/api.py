@@ -625,7 +625,7 @@ async def search(req: SearchRequest, request: Request):
                 with open(tile_path, "rb") as fp:
                     img_b64 = base64.b64encode(fp.read()).decode()
             elif req.include_images and ondemand is not None:
-                cached = ondemand.cached_chunk_path(aid, ti, ci) is not None
+                cached = ondemand.cached_chunk_path(aid, url, ti, ci) is not None
                 if cached or renders_left > 0:
                     if not cached:
                         renders_left -= 1
@@ -765,7 +765,9 @@ async def tile_by_id(article_id: int, tile_index: int, chunk_index: int):
     if not os.path.isfile(path):
         ondemand = _state.get("ondemand")
         cached = (
-            ondemand.cached_chunk_path(article_id, tile_index, chunk_index)
+            ondemand.cached_chunk_path(
+                article_id, _resolve_url(article_id), tile_index, chunk_index
+            )
             if ondemand is not None
             else None
         )

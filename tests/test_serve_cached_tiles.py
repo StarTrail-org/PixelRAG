@@ -14,7 +14,7 @@ class CachedOnly:
         self.cache_dir = cache_dir
         self.path = path
 
-    def cached_chunk_path(self, article_id, tile_index, chunk_index):
+    def cached_chunk_path(self, article_id, title, tile_index, chunk_index):
         return self.path if (article_id, tile_index, chunk_index) == (7, 0, 0) else None
 
     def chunk_path(self, *args):
@@ -33,7 +33,13 @@ def cached_tile(tmp_path, monkeypatch):
     path = png(root / "arbitrary-name.png")
     od = CachedOnly(root, path)
     monkeypatch.setattr(
-        api, "_state", {"tiles_dir": str(tmp_path / "store"), "ondemand": od}
+        api,
+        "_state",
+        {
+            "tiles_dir": str(tmp_path / "store"),
+            "ondemand": od,
+            "articles": ["Example"] * 8,
+        },
     )
     with TestClient(api.app) as client:
         yield client, od
@@ -138,7 +144,8 @@ def test_real_cached_chunk_lookup(cached_tile, monkeypatch):
 
     client, fake = cached_tile
     ondemand = OnDemandTiles("http://unused.invalid", "book", str(fake.cache_dir))
-    path = png(fake.cache_dir / "7.png.tiles" / "chunk_0000_00.png")
+    legacy = png(fake.cache_dir / "7.png.tiles" / "chunk_0000_00.png", "blue")
+    path = png(Path(ondemand._chunk_file(7, "Example", 0, 0)))
 
     def unexpected_render(*args):
         raise AssertionError("GET must never render")
@@ -148,5 +155,9 @@ def test_real_cached_chunk_lookup(cached_tile, monkeypatch):
     response = client.get("/tile/7/0/0")
     assert response.status_code == 200
     assert response.content == path.read_bytes()
+    api._state["articles"][7] = "Another page"
+    assert client.get("/tile/7/0/0").status_code == 404
+    assert legacy.is_file()
+    api._state["articles"][7] = "Example"
     path.unlink()
     assert client.get("/tile/7/0/0").status_code == 404
