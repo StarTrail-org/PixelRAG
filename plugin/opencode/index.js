@@ -93,7 +93,11 @@ export const PixelbrowsePlugin = async ({ $ }) => {
             return `ERROR: pixelshot failed:\n${err.stderr?.toString() ?? err.message}`
           }
 
-          const tilesDir = latestTilesDir(output)
+          const tilesDir = result.stdout
+            .toString()
+            .split(/\r?\n/)
+            .reverse()
+            .find((line) => line.endsWith(".tiles") && existsSync(line)) ?? latestTilesDir(output)
           if (!tilesDir) {
             return `ERROR: pixelshot ran but produced no tiles in ${output}.\n${result.stdout.toString()}`
           }
