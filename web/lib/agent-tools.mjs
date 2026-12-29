@@ -1,5 +1,5 @@
 import { z } from "zod"
-import { RETRIEVAL_OK, RETRIEVAL_BACKEND_DOWN, classifyStatus, classifyThrow, recordRetrieval, backendDownInstruction } from "./retrieval-health.mjs"
+import { RETRIEVAL_OK, RETRIEVAL_BACKEND_DOWN, classifyStatus, classifyThrow, readSearchHits, recordRetrieval, backendDownInstruction } from "./retrieval-health.mjs"
 
 // An unreachable index is not information for the model to work around: it
 // ends the turn. Recorded on the turn's health so the stream can close as
@@ -60,9 +60,11 @@ export function createTools(onEvent, uploadedImage, health, tool, SEARCH_URL) {
         recordRetrieval(health, outcome, `HTTP ${resp.status}`)
         return { content: [{ type: "text", text: `Search API error: ${resp.status}` }] }
       }
+      const hits = await readSearchHits(resp)
+      if (hits === null) {
+        return retrievalDown(health, onEvent, label, "Invalid search response")
+      }
       recordRetrieval(health, RETRIEVAL_OK)
-      const data = await resp.json()
-      const hits = data.results?.[0]?.hits ?? []
       const results = hits.map((h) => {
         const slug = h.url.includes("/wiki/") ? h.url.split("/wiki/").pop() : h.url
         return {

@@ -12,6 +12,7 @@ import {
   classifyStatus,
   classifyThrow,
   createRetrievalHealth,
+  readSearchHits,
   recordRetrieval,
   isUngrounded,
   backendDownInstruction,
@@ -21,16 +22,6 @@ import {
 
 const SEARCH_URL =
   process.env.PIXELRAG_SEARCH_URL || "https://api.pixelrag.ai"
-
-interface SearchHit {
-  score: number
-  article_id: number
-  tile_index: number
-  chunk_index: number
-  url: string
-  tile_height: number
-  article_pages?: string | null
-}
 
 const SYSTEM_PROMPT = `You are PixelRAG's research assistant. You answer using a visual Wikipedia search engine — you read Wikipedia content as rendered screenshot tiles. Don't answer factual questions from memory; find and read the tiles.
 
@@ -166,10 +157,12 @@ function createTools(
           ],
         }
       }
+      const hits = await readSearchHits(resp)
+      if (hits === null) {
+        return retrievalDown(health, onEvent, label, "Invalid search response")
+      }
       recordRetrieval(health, RETRIEVAL_OK)
-      const data = await resp.json()
-      const hits: SearchHit[] = data.results?.[0]?.hits ?? []
-      const results = hits.map((h: SearchHit) => {
+      const results = hits.map((h) => {
         const slug = h.url.includes("/wiki/")
           ? h.url.split("/wiki/").pop()
           : h.url

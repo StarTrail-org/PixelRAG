@@ -11,12 +11,22 @@ export interface RetrievalHealth {
   lastError: string | null
 }
 
+export interface SearchHit {
+  score: number
+  article_id: number
+  tile_index: number
+  chunk_index: number
+  url: string
+  article_pages?: string | null
+}
+
 export declare const RETRIEVAL_OK: "ok"
 export declare const RETRIEVAL_BACKEND_DOWN: "backend_down"
 export declare const RETRIEVAL_BAD_REQUEST: "bad_request"
 export declare const UNGROUNDED_CLIENT_MESSAGE: string
 
 export declare function classifyStatus(status: number): RetrievalOutcome
+export declare function readSearchHits(response: Response): Promise<SearchHit[] | null>
 export declare function classifyThrow(err?: unknown): RetrievalOutcome
 export declare function createRetrievalHealth(): RetrievalHealth
 export declare function recordRetrieval(
