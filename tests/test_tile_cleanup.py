@@ -222,3 +222,38 @@ def test_real_chunker_skips_retain_all_sources(article, tmp_path, caplog, skippe
     assert {c["tile"] for c in manifest["chunks"]} == {"tile_0000.png"}
     assert {p.name: p.read_bytes() for p in article.glob("tile_*.png")} == before
     assert "tiles without replacement coverage" in caplog.text
+
+
+def test_flat_shard_deletes_covered_source_tiles(tmp_path):
+    """Flat shard dirs (articles directly under shard_dir) must clean up tiles too."""
+    article_dir = tmp_path / "shard_notes.png.tiles"
+    article_dir.mkdir()
+    Image.new("RGB", (400, 300), "green").save(article_dir / "tile_0000.png")
+    (article_dir / "tiles.json").write_text(json.dumps({"tiles": ["tile_0000.png"]}))
+
+    result = process_shard(str(tmp_path), delete_tiles=True, progress=False)
+
+    assert result["articles"] == 1
+    assert result["chunked"] == 1
+    assert result["tiles_deleted"] == 1
+    assert not (article_dir / "tile_0000.png").exists()
+    assert (article_dir / "chunk_0000_00.png").is_file()
+
+
+def test_flat_shard_direct_delete_tiles_in_shard(tmp_path):
+    article_dir = tmp_path / "0.png.tiles"
+    article_dir.mkdir()
+    Image.new("RGB", (400, 300), "green").save(article_dir / "tile_0000.png")
+    Image.new("RGB", (400, 300), "green").save(article_dir / "chunk_0000_00.png")
+    (article_dir / "chunks.json").write_text(
+        json.dumps(
+            {
+                "num_chunks": 1,
+                "chunks": [{"tile": "tile_0000.png", "file": "chunk_0000_00.png"}],
+            }
+        )
+    )
+
+    assert _delete_tiles_in_shard(str(tmp_path)) == 1
+    assert not (article_dir / "tile_0000.png").exists()
+    assert (article_dir / "chunk_0000_00.png").is_file()
