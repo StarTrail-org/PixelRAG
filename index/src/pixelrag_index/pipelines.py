@@ -348,7 +348,10 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
 
         import markdown as md_lib
 
+        # Without the doctype Chrome uses quirks mode and stretches the body to the
+        # tile-high viewport, so a short note is captured with blank space below it.
         _HTML_TEMPLATE = (
+            "<!DOCTYPE html>"
             '<html><head><meta charset="utf-8"><style>'
             "body { font-family: -apple-system, system-ui, 'Segoe UI', Helvetica, Arial, sans-serif; "
             "max-width: 860px; margin: 40px auto; padding: 20px; line-height: 1.6; "
