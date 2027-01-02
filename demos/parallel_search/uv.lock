@@ -512,6 +512,7 @@ requires-dist = [
     { name = "markdown", marker = "extra == 'index'", specifier = ">=3.4" },
     { name = "numpy", specifier = ">=1.26.0" },
     { name = "pdf2image", marker = "extra == 'pdf'", specifier = ">=1.16.0" },
+    { name = "peft", marker = "extra == 'lora'", specifier = ">=0.18.0" },
     { name = "pillow", specifier = ">=10.0.0" },
     { name = "pixelrag", extras = ["embed"], marker = "extra == 'index'", editable = "../../" },
     { name = "pixelrag", extras = ["embed", "serve", "index", "qdrant"], marker = "extra == 'all'", editable = "../../" },
@@ -538,7 +539,7 @@ requires-dist = [
     { name = "websockets", specifier = ">=12.0" },
     { name = "zstandard", marker = "sys_platform == 'linux'", specifier = ">=0.23.0" },
 ]
-provides-extras = ["embed", "serve", "index", "qdrant", "all", "gpu", "playwright", "pdf", "kiwix", "distributed", "dev"]
+provides-extras = ["embed", "serve", "lora", "index", "qdrant", "all", "gpu", "playwright", "pdf", "kiwix", "distributed", "dev"]
 
 [[package]]
 name = "pixelrag-parallel-search-demo"

@@ -47,6 +47,7 @@ serve = [
     "qwen-vl-utils",
     "pydantic>=2.0.0",
 ]
+lora = ["peft>=0.18.0"]
 index = ["pixelrag[embed]", "markdown>=3.4"]
 qdrant = ["qdrant-client>=1.18.0"]
 all = ["pixelrag[embed,serve,index,qdrant]"]
