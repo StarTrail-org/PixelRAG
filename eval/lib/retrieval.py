@@ -3266,8 +3266,8 @@ class RenderedTextWrapper(BaseRetriever):
     per-hit dicts with keys: title, text, url, score, article_id, chunk_index.
     (TextAPIRetriever satisfies this.)
 
-    Renders are cached on disk at {render_dir}/{article_id}_{chunk_index}.png
-    so repeated eval runs don't re-render.
+    Reuse images by passage content. Article IDs may be absent or reassigned when
+    the text index is rebuilt.
     """
 
     def __init__(
@@ -3292,23 +3292,22 @@ class RenderedTextWrapper(BaseRetriever):
             await self.base.prefetch(examples)
 
     def _render(self, hit: dict) -> str:
-        from .text_renderer import render_text_chunk
+        import hashlib
+        import tempfile
 
-        article_id = hit.get("article_id", "unknown")
-        chunk_index = hit.get("chunk_index", 0)
-        out_path = os.path.join(self.render_dir, f"{article_id}_{chunk_index}.png")
+        from .pixel_query import render_text_chunk
+
+        text = hit["text"]
+        key = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        out_path = os.path.join(self.render_dir, f"passage-{key}.png")
         if os.path.isfile(out_path):
             return out_path
-        # No-title policy: mirrors `_hits_to_result` (line ~3035) — title/url are
-        # leaked metadata for entity-answering tasks and were stripped from the
-        # text→text path on 2026-04-29. Apply the same constraint here so
-        # rendered and text→text differ only in modality, not in content.
-        render_text_chunk(
-            text=hit.get("text", ""),
-            title=None,
-            url=None,
-            output_path=out_path,
-        )
+
+        # Publish only a complete PNG, even when multiple runs share a cache.
+        with tempfile.TemporaryDirectory(dir=self.render_dir) as staging:
+            tmp_path = os.path.join(staging, "passage.png")
+            render_text_chunk(text, tmp_path)
+            os.replace(tmp_path, out_path)
         return out_path
 
     async def retrieve(self, query: str, example: dict) -> RetrievalResult:
