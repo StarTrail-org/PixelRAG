@@ -265,6 +265,27 @@ def chunk_article(article_dir: str, dry_run: bool = False, force: bool = False) 
     }
 
 
+def _iter_article_dirs(shard_dir: str) -> list[Path]:
+    """List article directories under nested sub-shards or a flat shard directory."""
+    root = Path(shard_dir)
+    sub_dirs = sorted(
+        p
+        for p in root.iterdir()
+        if p.is_dir()
+        and p.name.startswith("shard_")
+        and not p.name.endswith(".png.tiles")
+    )
+    if not sub_dirs:
+        # Flat structure — article dirs directly in shard_dir
+        sub_dirs = [root]
+    return [
+        article_dir
+        for sub_dir in sub_dirs
+        for article_dir in sorted(sub_dir.iterdir())
+        if article_dir.is_dir() and article_dir.name.endswith(".png.tiles")
+    ]
+
+
 def _delete_tiles_in_shard(shard_dir: str) -> int:
     """Delete source tiles only after validating an article's chunk inventory.
 
@@ -274,74 +295,63 @@ def _delete_tiles_in_shard(shard_dir: str) -> int:
     geometry/freshness, or protect against concurrent filesystem mutation.
     """
     deleted = 0
-    for sub in Path(shard_dir).iterdir():
-        if not sub.is_dir() or not sub.name.startswith("shard_"):
+    for article_dir in _iter_article_dirs(shard_dir):
+        tiles = [
+            p
+            for p in article_dir.iterdir()
+            if p.name.startswith("tile_") and p.suffix in (".png", ".jpg", ".jpeg")
+        ]
+        if not tiles:
             continue
-        for article_dir in sub.iterdir():
-            if not article_dir.is_dir() or not article_dir.name.endswith(".png.tiles"):
-                continue
-            tiles = [
-                p
-                for p in article_dir.iterdir()
-                if p.name.startswith("tile_") and p.suffix in (".png", ".jpg", ".jpeg")
-            ]
-            if not tiles:
-                continue
-            # Validate the entire inventory before unlinking anything. A chunk
-            # for one tile must not authorize deletion of another tile.
-            try:
-                with open(article_dir / "chunks.json") as f:
-                    manifest = json.load(f)
-                chunks = manifest.get("chunks") if isinstance(manifest, dict) else None
-                if not isinstance(chunks, list) or not chunks:
-                    raise ValueError("missing or empty chunk inventory")
-                # Reject bool: bool subclasses int.
-                if "num_chunks" in manifest and (
-                    type(manifest["num_chunks"]) is not int
-                    or manifest["num_chunks"] != len(chunks)
-                ):
-                    raise ValueError("chunk count does not match inventory")
-                covered, keep = set(), set()
-                for chunk in chunks:
-                    if not isinstance(chunk, dict):
-                        raise TypeError("invalid chunk record")
-                    tile, filename = chunk.get("tile"), chunk.get("file")
-                    for name in (tile, filename):
-                        if (
-                            not isinstance(name, str)
-                            or not name
-                            or Path(name).name != name
-                            or "\\" in name
-                            or Path(name).suffix not in (".png", ".jpg", ".jpeg")
-                        ):
-                            raise ValueError(
-                                "chunk requires local tile/file image names"
-                            )
-                    path = article_dir / filename
+        # Validate the entire inventory before unlinking anything. A chunk
+        # for one tile must not authorize deletion of another tile.
+        try:
+            with open(article_dir / "chunks.json") as f:
+                manifest = json.load(f)
+            chunks = manifest.get("chunks") if isinstance(manifest, dict) else None
+            if not isinstance(chunks, list) or not chunks:
+                raise ValueError("missing or empty chunk inventory")
+            # Reject bool: bool subclasses int.
+            if "num_chunks" in manifest and (
+                type(manifest["num_chunks"]) is not int
+                or manifest["num_chunks"] != len(chunks)
+            ):
+                raise ValueError("chunk count does not match inventory")
+            covered, keep = set(), set()
+            for chunk in chunks:
+                if not isinstance(chunk, dict):
+                    raise TypeError("invalid chunk record")
+                tile, filename = chunk.get("tile"), chunk.get("file")
+                for name in (tile, filename):
                     if (
-                        path.is_symlink()
-                        or not path.is_file()
-                        or path.stat().st_size == 0
+                        not isinstance(name, str)
+                        or not name
+                        or Path(name).name != name
+                        or "\\" in name
+                        or Path(name).suffix not in (".png", ".jpg", ".jpeg")
                     ):
-                        raise ValueError(f"missing or unsafe replacement: {filename}")
-                    if filename in keep:
-                        raise ValueError(f"duplicate replacement: {filename}")
-                    covered.add(tile)
-                    keep.add(filename)
-                if any(p.is_symlink() or not p.is_file() for p in tiles):
-                    raise ValueError("ambiguous source tile inventory")
-                uncovered = {p.name for p in tiles} - covered
-                if uncovered:
-                    raise ValueError(
-                        f"tiles without replacement coverage: {sorted(uncovered)}"
-                    )
-            except (OSError, TypeError, ValueError) as e:
-                logger.warning("Retaining source tiles in %s: %s", article_dir, e)
-                continue
-            for tile in tiles:
-                if tile.name not in keep:
-                    tile.unlink()
-                    deleted += 1
+                        raise ValueError("chunk requires local tile/file image names")
+                path = article_dir / filename
+                if path.is_symlink() or not path.is_file() or path.stat().st_size == 0:
+                    raise ValueError(f"missing or unsafe replacement: {filename}")
+                if filename in keep:
+                    raise ValueError(f"duplicate replacement: {filename}")
+                covered.add(tile)
+                keep.add(filename)
+            if any(p.is_symlink() or not p.is_file() for p in tiles):
+                raise ValueError("ambiguous source tile inventory")
+            uncovered = {p.name for p in tiles} - covered
+            if uncovered:
+                raise ValueError(
+                    f"tiles without replacement coverage: {sorted(uncovered)}"
+                )
+        except (OSError, TypeError, ValueError) as e:
+            logger.warning("Retaining source tiles in %s: %s", article_dir, e)
+            continue
+        for tile in tiles:
+            if tile.name not in keep:
+                tile.unlink()
+                deleted += 1
     return deleted
 
 
@@ -361,23 +371,7 @@ def process_shard(
     total_chunks = 0
     total_files = 0
 
-    # Walk sub-shard directories (shard_00000, shard_00001, ...)
-    sub_dirs = sorted(
-        p
-        for p in Path(shard_dir).iterdir()
-        if p.is_dir() and p.name.startswith("shard_")
-    )
-
-    if not sub_dirs:
-        # Flat structure — article dirs directly in shard_dir
-        sub_dirs = [Path(shard_dir)]
-
-    all_article_dirs = [
-        article_dir
-        for sub_dir in sub_dirs
-        for article_dir in sorted(sub_dir.iterdir())
-        if article_dir.is_dir() and article_dir.name.endswith(".png.tiles")
-    ]
+    all_article_dirs = _iter_article_dirs(shard_dir)
 
     # The bar is disabled when this runs inside a ProcessPoolExecutor worker
     # (--tiles-dir mode): up to 96 concurrent bars would trample each other
