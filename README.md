@@ -172,6 +172,7 @@ source:
 embed:
   model: Qwen/Qwen3-VL-Embedding-2B
   device: auto          # cuda on Linux, mps on macOS, cpu as fallback
+  # max_chunk_width: 1400  # optional, for dense PDF tables (default: 875 px)
 
 output: ./my_index
 EOF
@@ -180,6 +181,12 @@ EOF
 pixelrag index build
 pixelrag serve --index-dir ./my_index --port 30001
 ```
+
+For small print, raise `embed.max_chunk_width` (or `--max-chunk-width` on
+either embedder). Wider inputs cost more memory. Images narrower than the cap
+are left alone. Wider images are scaled down to a multiple of 28 pixels, so
+the minimum setting is 28. Use a fresh output directory when changing the
+width to avoid reusing vectors computed at another resolution.
 
 <details>
 <summary><strong>Try it: index a PDF and search it locally</strong></summary>

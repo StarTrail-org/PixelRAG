@@ -153,3 +153,52 @@ def test_full_tile_mode_keeps_every_row_of_a_tile(tmp_path, embedded):
     )
     assert _embed(tmp_path, mode="tiles") == {"0/0": 1, "0/1": 1}
     assert embedded == []
+
+
+def test_incremental_build_requires_matching_width(tmp_path, embedded):
+    _write_article(tmp_path / "tiles", 0, 1, mtime=1)
+    _embed(tmp_path, max_chunk_width=1400)
+    _embed(tmp_path, max_chunk_width=1400)
+    assert len(embedded) == 1
+    with pytest.raises(ValueError, match="1400"):
+        _embed(tmp_path)
+    assert len(embedded) == 1
+
+
+def test_legacy_shard_uses_default_width(tmp_path, embedded):
+    _write_article(tmp_path / "tiles", 0, 1, mtime=1)
+    _embed(tmp_path)
+    _embed(tmp_path, max_chunk_width=875)
+    assert len(embedded) == 1
+    with pytest.raises(ValueError, match="875"):
+        _embed(tmp_path, max_chunk_width=1400)
+
+
+def test_chunk_width_is_a_cap_after_patch_alignment():
+    from PIL import Image
+
+    image = Image.new("RGB", (2100, 1050))
+    assert embed._clamp_width_pil(image).size == (868, 448)
+    assert embed._clamp_width_pil(image, 1399).size == (1372, 672)
+    assert embed._clamp_width_pil(image, 2200) is image
+    assert embed._clamp_width_pil(image, 55).size == (28, 28)
+    with pytest.raises(ValueError, match="width"):
+        embed._clamp_width_pil(image, 27)
+
+
+def test_gpu_pipeline_resizes_before_embedding(tmp_path):
+    from PIL import Image
+
+    path = tmp_path / "page.png"
+    Image.new("RGB", (2100, 1050)).save(path)
+    tile = embed.TileInfo(0, 0, str(path), 1050, 2100, 1050)
+    sizes = []
+
+    def encode(engine, prompt, images):
+        sizes.extend(img.size for img in images)
+        return [np.ones(DIM, dtype=np.float32) for _ in images]
+
+    embed._embed_tile_infos_with_engine(
+        None, 0, [tile], 1, str(tmp_path), encode, "", max_chunk_width=1400
+    )
+    assert sizes == [(1400, 700)]

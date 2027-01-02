@@ -32,7 +32,7 @@ Chunk embedding (default, recommended):
         y_offsets       int32    [N]      — Y position of chunk top edge in page (px)
         tile_heights    int32    [N]      — actual chunk height (last chunk may be <1024px)
         page_heights    int32    [N]      — full page height (px)
-        viewport_widths int32    [N]      — page render width (px, capped at 875)
+        viewport_widths int32    [N]      — page render width (px, before embedding)
         image_hashes    S32      [N]      — MD5 of source PNG (used for dedup & patching)
         tile_paths      S512     [N]      — absolute path to chunk PNG file
         shard_id        int32    scalar   — shard number
@@ -114,6 +114,42 @@ _RESIZE_FACTOR = 28  # Qwen3-VL patch alignment
 _MAX_CHUNK_WIDTH = 875  # web viewport width; wider images (e.g. PDF tiles) are resized
 
 
+def add_width_argument(parser: argparse.ArgumentParser) -> None:
+    def width(value: str) -> int:
+        pixels = int(value)
+        if pixels < _RESIZE_FACTOR:
+            raise argparse.ArgumentTypeError(f"width must be at least {_RESIZE_FACTOR}")
+        return pixels
+
+    parser.add_argument(
+        "--max-chunk-width",
+        type=width,
+        default=_MAX_CHUNK_WIDTH,
+        help="Maximum chunk width in pixels before embedding (default: %(default)s)",
+    )
+
+
+def _width_metadata(width: int) -> dict:
+    # Leave the default shard format unchanged.
+    return {} if width == _MAX_CHUNK_WIDTH else {"max_chunk_width": np.int64(width)}
+
+
+def _check_shard_width(path: str, width: int) -> None:
+    if not os.path.exists(path):
+        return
+    try:
+        with np.load(path) as data:
+            stored = int(data.get("max_chunk_width", _MAX_CHUNK_WIDTH))
+    except (OSError, ValueError, EOFError):
+        # Leave unreadable archives to the caller's existing recovery path.
+        return
+    if stored != width:
+        raise ValueError(
+            f"{path} uses max_chunk_width={stored}, requested {width}. "
+            "Use a fresh output directory to change the embedding width."
+        )
+
+
 def _smart_resize_pil(img: "Image.Image", max_pixels: int) -> "Image.Image":
     """Resize image to fit within max_pixels, preserving aspect ratio.
 
@@ -136,11 +172,14 @@ def _clamp_width_pil(
     Dimensions are rounded to multiples of 28 (Qwen3-VL patch alignment).
     Used for PDF tiles that render wider than the web viewport.
     """
+    if max_width < _RESIZE_FACTOR:
+        raise ValueError(f"width must be at least {_RESIZE_FACTOR}")
     w, h = img.size
     if w <= max_width:
         return img
-    scale = max_width / w
-    new_w = max(round(w * scale / _RESIZE_FACTOR) * _RESIZE_FACTOR, _RESIZE_FACTOR)
+    new_w = (max_width // _RESIZE_FACTOR) * _RESIZE_FACTOR
+    # Preserve legacy rounding for cached embeddings at the default width.
+    scale = (max_width if max_width == _MAX_CHUNK_WIDTH else new_w) / w
     new_h = max(round(h * scale / _RESIZE_FACTOR) * _RESIZE_FACTOR, _RESIZE_FACTOR)
     return img.resize((new_w, new_h), Image.LANCZOS)
 
@@ -797,6 +836,7 @@ def gpu_worker(
     enforce_eager: bool = False,
     init_barrier=None,
     adapter_path: str | None = None,
+    max_chunk_width: int = _MAX_CHUNK_WIDTH,
 ) -> str:
     """Load model on one GPU, embed all assigned tiles, write partial .npz.
 
@@ -877,6 +917,7 @@ def gpu_worker(
         compress_npz=compress_npz,
         max_pixels=max_pixels,
         chunk_height=chunk_height,
+        max_chunk_width=max_chunk_width,
     )
     _cleanup_engine()
     return partial_path
@@ -922,6 +963,7 @@ def _embed_tile_infos_with_engine(
     max_pixels: int | None = None,
     chunk_height: int | None = None,
     task_id: str | None = None,
+    max_chunk_width: int = _MAX_CHUNK_WIDTH,
 ) -> str:
     """Embed tile infos with a pre-initialized engine function + prompt.
 
@@ -974,8 +1016,8 @@ def _embed_tile_infos_with_engine(
                         cw / max(ch, 1),
                     )
                     continue
-                if cw > _MAX_CHUNK_WIDTH:
-                    chunk_img = _clamp_width_pil(chunk_img, _MAX_CHUNK_WIDTH)
+                if cw > max_chunk_width:
+                    chunk_img = _clamp_width_pil(chunk_img, max_chunk_width)
                     cw, ch = chunk_img.size
                     resized_wide[0] += 1
                     logger.debug(
@@ -1121,7 +1163,7 @@ def _embed_tile_infos_with_engine(
         unique_total,
         deduped,
         n_resized,
-        _MAX_CHUNK_WIDTH,
+        max_chunk_width,
         embedded,
         pipeline_s,
         embedded / pipeline_s if pipeline_s > 0 else 0,
@@ -1225,6 +1267,7 @@ def _gpu_worker_entry(
     enforce_eager: bool = False,
     init_barrier=None,
     adapter_path: str | None = None,
+    max_chunk_width: int = _MAX_CHUNK_WIDTH,
 ) -> None:
     """Run gpu_worker in a subprocess and report result via queue."""
     try:
@@ -1242,6 +1285,7 @@ def _gpu_worker_entry(
             enforce_eager=enforce_eager,
             init_barrier=init_barrier,
             adapter_path=adapter_path,
+            max_chunk_width=max_chunk_width,
         )
         result_queue.put(
             {
@@ -1273,6 +1317,7 @@ def _gpu_worker_persistent_entry(
     enforce_eager: bool = False,
     init_barrier=None,
     adapter_path: str | None = None,
+    max_chunk_width: int = _MAX_CHUNK_WIDTH,
 ) -> None:
     """Persistent GPU worker: load model once, pull work dynamically from shared queue.
 
@@ -1335,6 +1380,7 @@ def _gpu_worker_persistent_entry(
                     max_pixels=max_pixels,
                     chunk_height=chunk_height,
                     task_id=task_id,
+                    max_chunk_width=max_chunk_width,
                 )
                 result_queue.put(
                     {
@@ -1393,6 +1439,7 @@ class PersistentGpuWorkerPool:
         chunk_height: int | None = None,
         enforce_eager: bool = False,
         adapter_path: str | None = None,
+        max_chunk_width: int = _MAX_CHUNK_WIDTH,
     ) -> None:
         import torch.multiprocessing as mp
 
@@ -1410,6 +1457,7 @@ class PersistentGpuWorkerPool:
         self._chunk_height = chunk_height
         self._enforce_eager = enforce_eager
         self._adapter_path = adapter_path
+        self._max_chunk_width = max_chunk_width
         # Store barrier as instance var to prevent GC before children unpickle
         self._init_barrier = (
             self.ctx.Barrier(len(gpu_ids)) if len(gpu_ids) > 1 else None
@@ -1433,6 +1481,7 @@ class PersistentGpuWorkerPool:
                     enforce_eager,
                     self._init_barrier,
                     adapter_path,
+                    max_chunk_width,
                 ),
                 daemon=False,
             )
@@ -1493,6 +1542,7 @@ class PersistentGpuWorkerPool:
                     self._enforce_eager,
                     None,
                     self._adapter_path,
+                    self._max_chunk_width,
                 ),  # no barrier for respawned workers
                 daemon=False,
             )
@@ -1714,6 +1764,7 @@ def run_gpu_workers_parallel(
     enforce_eager: bool = False,
     tile_infos: list[TileInfo] | None = None,
     adapter_path: str | None = None,
+    max_chunk_width: int = _MAX_CHUNK_WIDTH,
 ) -> list[str]:
     """Launch one non-daemonic process per GPU and collect partial .npz paths.
 
@@ -1741,6 +1792,7 @@ def run_gpu_workers_parallel(
             chunk_height,
             enforce_eager,
             adapter_path,
+            max_chunk_width,
         )
         pool = _PERSISTENT_POOLS.get(key)
         if pool is None:
@@ -1754,6 +1806,7 @@ def run_gpu_workers_parallel(
                 chunk_height=chunk_height,
                 enforce_eager=enforce_eager,
                 adapter_path=adapter_path,
+                max_chunk_width=max_chunk_width,
             )
             _PERSISTENT_POOLS[key] = pool
         return pool.run(
@@ -1789,6 +1842,7 @@ def run_gpu_workers_parallel(
                 enforce_eager,
                 init_barrier,
                 adapter_path,
+                max_chunk_width,
             ),
             daemon=False,
         )
@@ -1863,6 +1917,7 @@ def embed_shard(
     chunk_height: int | None = None,
     enforce_eager: bool = False,
     adapter_path: str | None = None,
+    max_chunk_width: int = _MAX_CHUNK_WIDTH,
 ) -> dict:
     """Scan a shard, embed across GPUs, merge results into a single .npz.
 
@@ -1888,6 +1943,9 @@ def embed_shard(
     except (ValueError, IndexError):
         shard_id = 0
 
+    output_path = os.path.join(output_dir, f"shard_{shard_id:03d}.npz")
+    _check_shard_width(output_path, max_chunk_width)
+
     # Scan images (chunks or tiles depending on mode)
     if mode == "chunks":
         tile_infos = scan_shard_chunks(shard_dir, skip_article_ids)
@@ -1907,7 +1965,6 @@ def embed_shard(
 
     # Incremental: load existing .npz, detect new + updated chunks via mtime, and
     # stored chunks that are gone from disk
-    output_path = os.path.join(output_dir, f"shard_{shard_id:03d}.npz")
     existing_npz = None
     stale_keys: set[tuple[int, int, int]] = set()  # keys to replace in existing npz
     removed_keys: set[tuple[int, int, int]] = set()  # keys to drop from existing npz
@@ -2014,6 +2071,7 @@ def embed_shard(
             chunk_height=chunk_height,
             enforce_eager=enforce_eager,
             adapter_path=adapter_path,
+            max_chunk_width=max_chunk_width,
         )
         partial_paths = [partial_path] if partial_path else []
     else:
@@ -2037,6 +2095,7 @@ def embed_shard(
                 enforce_eager=enforce_eager,
                 tile_infos=tile_infos,
                 adapter_path=adapter_path,
+                max_chunk_width=max_chunk_width,
             )
         else:
             # Static split — round-robin by article
@@ -2071,6 +2130,7 @@ def embed_shard(
                 chunk_height=chunk_height,
                 enforce_eager=enforce_eager,
                 adapter_path=adapter_path,
+                max_chunk_width=max_chunk_width,
             )
 
     # Merge partial results into final .npz
@@ -2220,6 +2280,7 @@ def embed_shard(
         image_hashes=image_hashes,
         tile_paths=tile_paths,
         shard_id=np.int32(shard_id),
+        **_width_metadata(max_chunk_width),
         **extra_arrays,
     )
 
@@ -2426,6 +2487,7 @@ def patch_shard(
     backend: str = "vllm",
     max_pixels: int | None = None,
     adapter_path: str | None = None,
+    max_chunk_width: int = _MAX_CHUNK_WIDTH,
 ) -> dict:
     """Patch an existing shard npz by re-embedding only changed/new tiles.
 
@@ -2446,6 +2508,7 @@ def patch_shard(
     Returns:
         Dict with keys: npz_path, patched, added, removed, unchanged.
     """
+    _check_shard_width(npz_path, max_chunk_width)
     stale_tiles, new_tiles, removed_rows = diff_shard_hashes(npz_path, shard_dir)
 
     tiles_to_embed = stale_tiles + new_tiles
@@ -2533,6 +2596,7 @@ def patch_shard(
                 compress_npz=compress_npz,
                 max_pixels=max_pixels,
                 adapter_path=adapter_path,
+                max_chunk_width=max_chunk_width,
             )
             partial_paths = [partial_path] if partial_path else []
         else:
@@ -2555,6 +2619,7 @@ def patch_shard(
                 compress_npz=compress_npz,
                 max_pixels=max_pixels,
                 adapter_path=adapter_path,
+                max_chunk_width=max_chunk_width,
             )
 
         # Collect new embeddings
@@ -2656,6 +2721,7 @@ def patch_shard(
         image_hashes=final_ih,
         tile_paths=final_tp,
         shard_id=np.int32(shard_id),
+        **_width_metadata(max_chunk_width),
     )
 
     elapsed_total = time.time() - t_embed
@@ -2802,6 +2868,7 @@ def parse_args() -> argparse.Namespace:
         "Loaded and merged into base model weights before embedding. "
         "Only supported with direct_gpu backend.",
     )
+    add_width_argument(parser)
     return parser.parse_args()
 
 
@@ -2846,6 +2913,7 @@ def main():
             backend=args.backend,
             max_pixels=args.max_pixels,
             adapter_path=args.adapter,
+            max_chunk_width=args.max_chunk_width,
         )
         logger.info("Patch done: %s", result)
         return
@@ -2878,6 +2946,7 @@ def main():
         chunk_height=args.chunk_height,
         enforce_eager=args.enforce_eager,
         adapter_path=args.adapter,
+        max_chunk_width=args.max_chunk_width,
     )
 
     if result["num_tiles"] > 0:
