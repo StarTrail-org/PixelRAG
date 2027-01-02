@@ -285,6 +285,11 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
     tiles_dir.mkdir(parents=True, exist_ok=True)
     embeddings_dir.mkdir(parents=True, exist_ok=True)
 
+    # Recover captures held by an interrupted build before checking source
+    # identity. Otherwise a failed render can restore a previous occupant's
+    # tiles into a reassigned slot and stamp them with the new document's path.
+    _restore_unrendered(tiles_dir)
+
     # Stage 1: Render documents to tiles
     # Use sequential integer IDs as tile directory names so embed/serve can map them
     from pixelrag_render.render import render_pdf, render_urls
