@@ -13,6 +13,7 @@ and the shared ``pixelrag_embed.chunk`` slicer (1024px chunks).
 
 import atexit
 import glob
+import hashlib
 import json
 import os
 import shutil
@@ -121,32 +122,49 @@ class OnDemandTiles:
             self._kill_chrome()
             raise RuntimeError("on-demand Chrome failed to start")
 
-    def _article_dir(self, article_id: int) -> str:
-        return os.path.join(self.cache_dir, f"{article_id}.png.tiles")
+    def _page_url(self, title: str) -> str:
+        return f"{self.kiwix_url}/content/{self.book}/{quote(title, safe='')}"
 
-    def _chunk_file(self, article_id: int, tile_index: int, chunk_index: int) -> str:
+    def _cache_key(self, article_id: int, title: str) -> str:
+        # IDs are local to an index. Never reuse a legacy ID-only directory:
+        # it cannot tell us which page or render geometry produced the chunks.
+        source = f"{self.viewport_width}x{self.tile_height}:{self._page_url(title)}"
+        return f"{article_id}-{hashlib.sha256(source.encode()).hexdigest()}"
+
+    def _article_dir(self, article_id: int, title: str) -> str:
+        return os.path.join(
+            self.cache_dir, f"{self._cache_key(article_id, title)}.png.tiles"
+        )
+
+    def _chunk_file(
+        self, article_id: int, title: str, tile_index: int, chunk_index: int
+    ) -> str:
         chunk_name = f"chunk_{tile_index:04d}_{chunk_index:02d}.png"
-        return os.path.join(self._article_dir(article_id), chunk_name)
+        return os.path.join(self._article_dir(article_id, title), chunk_name)
 
-    def cached_chunk_path(self, article_id: int, tile_index: int, chunk_index: int):
+    def cached_chunk_path(
+        self, article_id: int, title: str, tile_index: int, chunk_index: int
+    ):
         """Path to an already-rendered chunk, or None. Never renders.
 
         Lets a caller tell a cheap cache hit from a page render before
         committing to one.
         """
-        cpath = self._chunk_file(article_id, tile_index, chunk_index)
+        if not title:
+            return None
+        cpath = self._chunk_file(article_id, title, tile_index, chunk_index)
         return cpath if os.path.exists(cpath) else None
 
     def chunk_path(
         self, article_id: int, title: str, tile_index: int, chunk_index: int
     ):
         """Path to chunk_{ti}_{ci}.png, rendering+chunking the page on a cache miss."""
-        cached = self.cached_chunk_path(article_id, tile_index, chunk_index)
+        cached = self.cached_chunk_path(article_id, title, tile_index, chunk_index)
         if cached:
             return cached
-        cpath = self._chunk_file(article_id, tile_index, chunk_index)
         if not title:
             return None
+        cpath = self._chunk_file(article_id, title, tile_index, chunk_index)
         if not _render_lock.acquire(timeout=_RENDER_QUEUE_TIMEOUT):
             return None  # queue too deep; serve the hit without this image
         try:
@@ -168,8 +186,10 @@ class OnDemandTiles:
         """
         from pixelrag_embed.chunk import chunk_article
 
-        url = f"{self.kiwix_url}/content/{self.book}/{quote(title, safe='')}"
-        staging = os.path.join(self.cache_dir, f".render_{article_id}")
+        url = self._page_url(title)
+        staging = os.path.join(
+            self.cache_dir, f".render_{self._cache_key(article_id, title)}"
+        )
         shutil.rmtree(staging, ignore_errors=True)
         os.makedirs(staging, exist_ok=True)
         # Render in a SEPARATE PROCESS via the pixelshot CLI, attached to the persistent
@@ -213,7 +233,7 @@ class OnDemandTiles:
             if not isinstance(manifest, dict) or not manifest.get("complete", False):
                 return
             chunk_article(rendered)  # writes chunk_XXXX_YY.png + chunks.json
-            dest = self._article_dir(article_id)
+            dest = self._article_dir(article_id, title)
             shutil.rmtree(dest, ignore_errors=True)
             # The rename is atomic, but replacing a prior directory (removed
             # above) is not a transaction. Keep that existing publication policy.

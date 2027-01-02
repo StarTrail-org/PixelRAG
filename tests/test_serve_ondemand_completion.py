@@ -34,11 +34,11 @@ def capture(tmp_path, monkeypatch):
 
 
 def _staging(od):
-    return Path(od.cache_dir) / ".render_7"
+    return Path(od.cache_dir) / f".render_{od._cache_key(7, 'Example')}"
 
 
 def _prior_cache(od):
-    dest = Path(od._article_dir(7))
+    dest = Path(od._article_dir(7, "Example"))
     dest.mkdir()
     Image.new("RGB", (16, 16), "red").save(dest / "chunk_0000_01.png")
     (dest / "tiles.json").write_text('{"complete": true, "tiles": []}')
@@ -48,7 +48,7 @@ def _prior_cache(od):
 def test_incomplete_capture_is_not_published(capture):
     od, _, _ = capture
     assert od.chunk_path(7, "Example", 0, 0) is None
-    assert not Path(od._article_dir(7)).exists()
+    assert not Path(od._article_dir(7, "Example")).exists()
     assert not _staging(od).exists()
 
 
@@ -63,12 +63,45 @@ def test_complete_capture_publishes_real_chunks(capture, completion):
     assert result is not None
     with Image.open(result) as image:
         assert image.getpixel((0, 0)) == (0, 128, 0)
-    dest = Path(od._article_dir(7))
+    dest = Path(od._article_dir(7, "Example"))
     assert json.loads((dest / "tiles.json").read_text()) == data
     assert (dest / "chunks.json").is_file()
     assert not _staging(od).exists()
     assert od.chunk_path(7, "Example", 0, 0) == result
     renderer.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    ("setting", "value"),
+    [
+        ("title", "Another page"),
+        ("book", "another-book"),
+        ("kiwix_url", "http://other.invalid"),
+        ("viewport_width", 700),
+        ("tile_height", 4096),
+    ],
+)
+def test_reused_article_id_does_not_alias_a_different_render(
+    capture, monkeypatch, setting, value
+):
+    od, manifest, renderer = capture
+    manifest["text"] = json.dumps({"complete": True, "tiles": ["tile_0000.png"]})
+    first = od.chunk_path(7, "Example", 0, 0)
+    assert first is not None
+
+    # Restart against the same cache with a different page or render geometry.
+    options = {"kiwix_url": od.kiwix_url, "book": od.book, setting: value}
+    title = options.pop("title", "Example")
+    other = render_ondemand.OnDemandTiles(cache_dir=od.cache_dir, **options)
+    monkeypatch.setattr(other, "_ensure_chrome", od._ensure_chrome)
+    try:
+        second = other.chunk_path(7, title, 0, 0)
+        assert second is not None and second != first
+        assert od.chunk_path(7, "Example", 0, 0) == first
+        assert other.chunk_path(7, title, 0, 0) == second
+        assert renderer.call_count == 2
+    finally:
+        atexit.unregister(other._kill_chrome)
 
 
 @pytest.mark.parametrize(

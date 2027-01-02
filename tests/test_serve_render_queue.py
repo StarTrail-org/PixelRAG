@@ -55,7 +55,7 @@ def test_in_lock_recheck_skips_a_render_the_race_made_redundant(tiles):
     # Reaching the in-lock re-check needs that early check to miss, so stub it:
     # with the file merely on disk, chunk_path returns before taking the lock
     # and this branch goes untested.
-    cpath = tiles._chunk_file(1, 0, 0)
+    cpath = tiles._chunk_file(1, "Title", 0, 0)
     os.makedirs(os.path.dirname(cpath), exist_ok=True)
     with open(cpath, "wb") as fp:
         fp.write(b"png")
@@ -70,7 +70,7 @@ def test_in_lock_recheck_skips_a_render_the_race_made_redundant(tiles):
 
 
 def test_lock_is_released_after_a_successful_render(tiles):
-    cpath = tiles._chunk_file(2, 0, 0)
+    cpath = tiles._chunk_file(2, "Title", 0, 0)
 
     def _render(article_id, title):
         os.makedirs(os.path.dirname(cpath), exist_ok=True)
