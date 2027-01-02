@@ -2,8 +2,10 @@
 
 import functools
 import http.server
+import io
 import sys
 import threading
+import urllib.request
 from pathlib import Path
 from unittest.mock import patch
 
@@ -52,6 +54,75 @@ def test_crawl_resolves_relative_links_against_the_redirected_page(tmp_path):
     ]
 
 
+@pytest.fixture
+def serve(monkeypatch):
+    """Answer every fetch from a dict of pages, following a dict of redirects."""
+
+    def _serve(pages, redirects):
+        class _Response(io.BytesIO):
+            def __init__(self, url):
+                super().__init__(pages[url].encode())
+                self.geturl = lambda: url
+
+        monkeypatch.setattr(
+            urllib.request,
+            "urlopen",
+            lambda req, timeout: _Response(redirects.get(req.full_url, req.full_url)),
+        )
+
+    return _serve
+
+
+def test_crawl_follows_a_start_url_redirected_to_another_host(serve):
+    """example.com -> www.example.com: the site is the host that answered.
+
+    Links to the host in start_url still belong to it as well.
+    """
+    serve(
+        pages={
+            "https://www.example.com/": '<a href="/about">About</a>'
+            '<a href="https://example.com/contact">Contact</a>'
+            '<a href="https://external.com/other">Other</a>',
+            "https://www.example.com/about": '<a href="/team">Team</a>',
+            "https://www.example.com/team": "team",
+            "https://example.com/contact": "contact",
+        },
+        redirects={"https://example.com": "https://www.example.com/"},
+    )
+    assert [doc.url for doc in CrawlSource(start_url="https://example.com/")] == [
+        "https://example.com",
+        "https://www.example.com/about",
+        "https://example.com/contact",
+        "https://www.example.com/team",
+    ]
+
+
+def test_crawl_does_not_index_a_redirected_start_page_twice(serve):
+    """The start page links to itself under the URL it was redirected to."""
+    serve(
+        pages={"https://www.example.com/en": '<a href="/en/">Home</a>'},
+        redirects={"https://example.com": "https://www.example.com/en"},
+    )
+    source = CrawlSource(start_url="https://example.com/")
+    assert [doc.url for doc in source] == ["https://example.com"]
+
+
+def test_crawl_does_not_follow_a_later_page_off_the_site(serve):
+    """Only the start URL can add a host; /jobs redirects to another site."""
+    serve(
+        pages={
+            "https://example.com": '<a href="/jobs">Jobs</a>',
+            "https://jobs.external.com/": '<a href="/openings">Openings</a>',
+        },
+        redirects={"https://example.com/jobs": "https://jobs.external.com/"},
+    )
+    source = CrawlSource(start_url="https://example.com/")
+    assert [doc.url for doc in source] == [
+        "https://example.com",
+        "https://example.com/jobs",
+    ]
+
+
 def _mock_links(url):
     """Fake link graph for testing."""
     graph = {
@@ -71,7 +142,7 @@ def _mock_links(url):
         "https://example.com/blog": ["/blog/post-1", "/blog/post-2"],
         "https://example.com/about/history": ["/about/history/2020"],
     }
-    return graph.get(url, [])
+    return url, graph.get(url, [])
 
 
 @pytest.fixture
@@ -150,7 +221,7 @@ def test_url_not_mangled_by_config():
             "max_depth": 0,
         }
     }
-    with patch("pixelrag_index.sources.crawl._fetch_links", return_value=[]):
+    with patch("pixelrag_index.sources.crawl._fetch_links", return_value=("", [])):
         source = make_source(config)
     assert source.start_url == "https://comprinno.net"
     assert source.domain == "comprinno.net"

@@ -63,11 +63,11 @@ def _safe_cause(error: Exception, url: str) -> str:
     return text
 
 
-def _fetch_links(url: str, timeout: int = 10) -> list[str]:
-    """Fetch a page and extract all href links, resolved to absolute URLs.
+def _fetch_links(url: str, timeout: int = 10) -> tuple[str, list[str]]:
+    """Fetch a page; return its final URL and its href links as absolute URLs.
 
-    Returns [] both for a page with no links and for a page that could not be
-    read, so the failure is logged here — it is the only place that knows the
+    The links are [] both for a page with no links and for a page that could not
+    be read, so the failure is logged here — it is the only place that knows the
     cause. Not raised: the renderer is Chrome, not urllib, so a page urllib is
     refused (403 on the User-Agent below, say) may still render and be worth
     indexing. Only link discovery is lost, and the crawl stays useful.
@@ -91,7 +91,7 @@ def _fetch_links(url: str, timeout: int = 10) -> list[str]:
         logger.warning(
             "Could not read links from %s: %s", _safe_url(url), _safe_cause(e, url)
         )
-        return []
+        return url, []
 
     # Simple regex link extraction (no dependency on bs4/lxml)
     hrefs = re.findall(r'href=["\']([^"\']+)["\']', body)
@@ -100,7 +100,7 @@ def _fetch_links(url: str, timeout: int = 10) -> list[str]:
     # the server for a parameter named "amp;b", and a numeric entity is worse:
     # _normalize reads the "#" of "&#38;" as the fragment delimiter and
     # truncates the URL there, dropping a query parameter outright.
-    return [urljoin(base, html.unescape(href)) for href in hrefs]
+    return base, [urljoin(base, html.unescape(href)) for href in hrefs]
 
 
 class CrawlSource(Source):
@@ -181,6 +181,7 @@ class CrawlSource(Source):
         visited: set[str] = set()
         queue: deque[tuple[str, int]] = deque([(self.start_url, 0)])
         visited.add(self._normalize(self.start_url))
+        hosts = {self.domain}
 
         while queue and len(self._pages) < self.max_pages:
             url, depth = queue.popleft()
@@ -189,7 +190,14 @@ class CrawlSource(Source):
             if depth >= self.max_depth:
                 continue
 
-            links = _fetch_links(url)
+            final_url, links = _fetch_links(url)
+            # The page is already in the crawl under the URL that was requested.
+            visited.add(self._normalize(final_url))
+            if depth == 0:
+                # example.com may redirect to www.example.com, and the links on
+                # the page then carry that host. Only the start URL can add one:
+                # a page further in may redirect off the site.
+                hosts.add(urlparse(final_url).netloc)
             for href in links:
                 # Resolve relative URLs
                 full_url = urljoin(url, href)
@@ -198,7 +206,7 @@ class CrawlSource(Source):
                 # Filter
                 if normalized in visited:
                     continue
-                if self.stay_on_domain and urlparse(normalized).netloc != self.domain:
+                if self.stay_on_domain and urlparse(normalized).netloc not in hosts:
                     continue
                 if self._should_skip(normalized):
                     continue
