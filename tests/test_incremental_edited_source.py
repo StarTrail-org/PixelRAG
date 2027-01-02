@@ -158,6 +158,44 @@ def test_failed_rerender_keeps_the_old_tiles_and_tries_again(
     assert _color(_build(library)) == "blue"
 
 
+@pytest.mark.parametrize("replace_source", [True, False])
+def test_interrupted_rerender_checks_which_document_still_owns_the_slot(
+    library, monkeypatch, replace_source
+):
+    original = library / "a.png"
+    tile_dir = _build(library)
+    assert _color(tile_dir) == "red"
+    _draw(original, "blue")
+
+    # Stop after setting the previous capture aside but before writing its replacement.
+    def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Image.Image, "save", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            _build(library)
+    assert (tile_dir.with_name("0.png.tiles.incomplete") / "tiles.json").is_file()
+
+    if replace_source:
+        original.rename(library / "b.png")
+
+    def disk_full(*args, **kwargs):
+        raise OSError("no space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Image.Image, "save", disk_full)
+        _build(library)
+
+    if replace_source:
+        assert not (tile_dir / "tiles.json").exists()
+        assert not (tile_dir / "chunks.json").exists()
+    else:
+        assert _color(tile_dir) == "red"
+
+    assert _color(_build(library)) == "blue"
+
+
 @pytest.mark.parametrize("limit", [None, 1])
 def test_rebuild_does_not_index_its_own_images(library, monkeypatch, limit):
     monkeypatch.chdir(library.parent)

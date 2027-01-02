@@ -2439,7 +2439,12 @@ class LocalAPIRetriever(BaseRetriever):
 
                 with open(img_path, "rb") as f:
                     query_dict["image"] = base64.b64encode(f.read()).decode()
-        payload = {"queries": [query_dict], "n_docs": self.top_k}
+        # Match prefetch when the reader cannot access the server's files.
+        payload = {
+            "queries": [query_dict],
+            "n_docs": self.top_k,
+            "include_images": True,
+        }
         if self.nprobe is not None:
             payload["nprobe"] = self.nprobe
         if self.query_instruction is not None:
@@ -3266,8 +3271,8 @@ class RenderedTextWrapper(BaseRetriever):
     per-hit dicts with keys: title, text, url, score, article_id, chunk_index.
     (TextAPIRetriever satisfies this.)
 
-    Renders are cached on disk at {render_dir}/{article_id}_{chunk_index}.png
-    so repeated eval runs don't re-render.
+    Reuse images by passage content. Article IDs may be absent or reassigned when
+    the text index is rebuilt.
     """
 
     def __init__(
@@ -3292,23 +3297,22 @@ class RenderedTextWrapper(BaseRetriever):
             await self.base.prefetch(examples)
 
     def _render(self, hit: dict) -> str:
-        from .text_renderer import render_text_chunk
+        import hashlib
+        import tempfile
 
-        article_id = hit.get("article_id", "unknown")
-        chunk_index = hit.get("chunk_index", 0)
-        out_path = os.path.join(self.render_dir, f"{article_id}_{chunk_index}.png")
+        from .pixel_query import render_text_chunk
+
+        text = hit["text"]
+        key = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        out_path = os.path.join(self.render_dir, f"passage-{key}.png")
         if os.path.isfile(out_path):
             return out_path
-        # No-title policy: mirrors `_hits_to_result` (line ~3035) — title/url are
-        # leaked metadata for entity-answering tasks and were stripped from the
-        # text→text path on 2026-04-29. Apply the same constraint here so
-        # rendered and text→text differ only in modality, not in content.
-        render_text_chunk(
-            text=hit.get("text", ""),
-            title=None,
-            url=None,
-            output_path=out_path,
-        )
+
+        # Publish only a complete PNG, even when multiple runs share a cache.
+        with tempfile.TemporaryDirectory(dir=self.render_dir) as staging:
+            tmp_path = os.path.join(staging, "passage.png")
+            render_text_chunk(text, tmp_path)
+            os.replace(tmp_path, out_path)
         return out_path
 
     async def retrieve(self, query: str, example: dict) -> RetrievalResult:
@@ -3393,18 +3397,18 @@ class HybridRetriever(BaseRetriever):
         keep_k = self.reader_top_k if self.reader_top_k is not None else self.top_k
         top = merged[:keep_k]
 
-        images: list[tuple[str, float]] = []
+        # Resolve the selected tiles just as in image-only retrieval. The
+        # reader may have its own shard layout or no shared filesystem.
+        selected_images = LocalAPIRetriever._hits_to_result(
+            [hit for _, modality, hit in top if modality == "image"], self.tiles_dir
+        )
         passages: list[str] = []
         urls: list[str] = []
         seen_urls: set[str] = set()
 
-        for score, modality, hit in top:
+        for _, modality, hit in top:
             url = hit.get("url", "")
-            if modality == "image":
-                path = hit.get("path", "")
-                if path and os.path.exists(path):
-                    images.append((path, score))
-            else:  # text
+            if modality == "text":
                 title = hit.get("title", "")
                 text = hit.get("text", "")
                 if text:
@@ -3416,7 +3420,8 @@ class HybridRetriever(BaseRetriever):
 
         return RetrievalResult(
             text="\n\n".join(passages) if passages else None,
-            images=images,
+            images=selected_images.images,
+            image_urls=selected_images.image_urls,
             source_url=", ".join(urls) if urls else None,
             retrieval_type="hybrid",
         )

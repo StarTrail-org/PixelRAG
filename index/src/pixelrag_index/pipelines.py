@@ -253,6 +253,14 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
     if limit is not None and limit < 1:
         raise ValueError("limit must be a positive integer")
 
+    index_cfg = config.get("index", {})
+    backend = index_cfg.get("backend", "faiss")
+    flat = index_cfg.get("flat", False)
+    if not isinstance(flat, bool):
+        raise TypeError("index.flat must be a boolean")
+    if flat and (backend != "faiss" or index_cfg.get("pq_m")):
+        raise ValueError("index.flat requires FAISS without product quantization")
+
     source = make_source(config)
     try:
         docs = list(itertools.islice(source, limit)) if limit else list(source)
@@ -277,6 +285,11 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
         ingest_cfg.setdefault("wait_network_idle", True)
     embed_cfg = config.get("embed", {})
     device = embed_cfg.get("device", "cpu")
+    width = embed_cfg.get("max_chunk_width")
+    if width is not None and (not isinstance(width, int) or width < 28):
+        raise ValueError(
+            "embed.max_chunk_width must be an integer of at least 28 pixels"
+        )
 
     if force:
         for d in (tiles_dir, embeddings_dir):
@@ -284,6 +297,11 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
                 shutil.rmtree(d)
     tiles_dir.mkdir(parents=True, exist_ok=True)
     embeddings_dir.mkdir(parents=True, exist_ok=True)
+
+    # Recover captures held by an interrupted build before checking source
+    # identity. Otherwise a failed render can restore a previous occupant's
+    # tiles into a reassigned slot and stamp them with the new document's path.
+    _restore_unrendered(tiles_dir)
 
     # Stage 1: Render documents to tiles
     # Use sequential integer IDs as tile directory names so embed/serve can map them
@@ -348,7 +366,10 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
 
         import markdown as md_lib
 
+        # Without the doctype Chrome uses quirks mode and stretches the body to the
+        # tile-high viewport, so a short note is captured with blank space below it.
         _HTML_TEMPLATE = (
+            "<!DOCTYPE html>"
             '<html><head><meta charset="utf-8"><style>'
             "body { font-family: -apple-system, system-ui, 'Segoe UI', Helvetica, Arial, sans-serif; "
             "max-width: 860px; margin: 40px auto; padding: 20px; line-height: 1.6; "
@@ -637,6 +658,8 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
             cmd += ["--model", embed_cfg["model"]]
         if "backend" in embed_cfg:
             cmd += ["--backend", embed_cfg["backend"]]
+    if width is not None:
+        cmd += ["--max-chunk-width", str(width)]
     if embed_cfg.get("adapter"):
         cmd += ["--adapter", str(Path(embed_cfg["adapter"]).expanduser())]
     # Pages and queries must be embedded under the same system prompt to land in
@@ -648,8 +671,6 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
     subprocess.run(cmd, check=True)
 
     # Stage 4: Build the configured search index.
-    index_cfg = config.get("index", {})
-    backend = index_cfg.get("backend", "faiss")
     cmd = [
         sys.executable,
         "-m",
@@ -679,6 +700,9 @@ def build(config: dict, limit: int | None = None, force: bool = False) -> Path:
             cmd += ["--append"]
         if index_cfg.get("recreate"):
             cmd += ["--recreate"]
+    elif flat:
+        logger.info("Stage 4/4: Building exact FAISS index...")
+        cmd += ["--flat"]
     else:
         # Auto-adjust nlist based on vector count (IVF needs nlist <= n_vectors)
         import numpy as np

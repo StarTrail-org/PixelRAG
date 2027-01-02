@@ -316,7 +316,10 @@ def build_messages(
         user_content.append({"type": "text", "text": f"Question: {query}"})
     elif retrieval_result.images and encode_image_fn:
         system_prompt = SYSTEM_PROMPT_VECTOR
-        user_content = [{"type": "text", "text": query}]
+        reader_text = query
+        if retrieval_result.retrieval_type == "hybrid" and retrieval_result.text:
+            reader_text = f"{retrieval_result.text}\n\nQuestion: {query}"
+        user_content = [{"type": "text", "text": reader_text}]
         # Encode and add retrieved images
         for img_path, score in retrieval_result.images:
             try:

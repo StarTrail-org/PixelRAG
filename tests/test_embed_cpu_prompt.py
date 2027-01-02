@@ -159,3 +159,19 @@ def test_embeddings_pool_the_base_models_last_hidden_state(fakes, tmp_path):
     expected = (last / last.norm()).numpy()
     np.testing.assert_allclose(vectors, np.stack([expected, expected]), atol=1e-3)
     assert model.full_forward_calls == 0
+
+
+def test_local_embedding_uses_configured_width(fakes, tmp_path, monkeypatch):
+    processor, _ = fakes
+    sizes = []
+    original = type(processor).__call__
+
+    def record_size(self, **kwargs):
+        sizes.append(kwargs["images"][0].size)
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(type(processor), "__call__", record_size)
+    path = tmp_path / "page.png"
+    Image.new("RGB", (2100, 1050)).save(path)
+    embed_cpu.embed_items([{"path": str(path)}], "fake", max_chunk_width=1400)
+    assert sizes == [(1400, 700)]

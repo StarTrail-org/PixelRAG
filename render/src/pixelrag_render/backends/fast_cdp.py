@@ -499,6 +499,8 @@ async def _run_render(
                 n_tiles = max(1, (page_h + tile_height - 1) // tile_height)
                 n_written = 0
                 tile_names = []
+                tile_failed = False
+                shot_ms = 0.0
 
                 for t in range(n_tiles):
                     clip_h = min(tile_height, page_h - t * tile_height)
@@ -563,19 +565,27 @@ async def _run_render(
                             "[w%d] capture failed tile %d of %s: %s", wi, t, art_path, e
                         )
                         metrics["errors"] += 1
+                        tile_failed = True
                         continue
                     finally:
                         capture_sem.release()
 
-                    if "error" in r.get("result", {}):
+                    result_obj = r.get("result")
+                    cdp_error = r.get("error") or (
+                        result_obj.get("error")
+                        if isinstance(result_obj, dict)
+                        else None
+                    )
+                    if cdp_error:
                         logger.warning(
                             "[w%d] CDP error tile %d of %s: %s",
                             wi,
                             t,
                             art_path,
-                            r["result"]["error"],
+                            cdp_error,
                         )
                         metrics["errors"] += 1
+                        tile_failed = True
                         continue
 
                     metrics["total_capture_ms"] += shot_ms
@@ -607,7 +617,7 @@ async def _run_render(
                     "tile_height": tile_height,
                     "viewport_width": VIEWPORT_WIDTH,
                     "tiles": tile_names,
-                    "complete": reason is None,
+                    "complete": reason is None and not tile_failed,
                 }
                 with open(tile_dir / "tiles.json", "w") as f:
                     json.dump(manifest, f)
