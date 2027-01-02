@@ -161,14 +161,16 @@ export function Lightbox({ hit, allHits, onClose, onNavigate }: LightboxProps) {
 
             <h2 className="font-display text-lg font-semibold">{title}</h2>
 
-            <a
-              href={articleUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex items-center gap-1 text-sm text-primary hover:underline"
-            >
-              Open article <ExternalLink className="h-3 w-3" />
-            </a>
+            {raw && (
+              <a
+                href={articleUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex items-center gap-1 text-sm text-primary hover:underline"
+              >
+                Open article <ExternalLink className="h-3 w-3" />
+              </a>
+            )}
 
             <div className="space-y-3 text-sm">
               <MetaRow label="Score" value={hit.score.toFixed(3)} accent />

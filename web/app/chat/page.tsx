@@ -18,6 +18,7 @@ import {
   AlertTriangle,
 } from "lucide-react"
 import { tileUrl } from "@/lib/api"
+import { galleryHits } from "@/lib/chat-sources.mjs"
 import { getHistory, addHistory, clearHistory } from "@/lib/history"
 import { motion, AnimatePresence } from "framer-motion"
 import Markdown from "react-markdown"
@@ -447,7 +448,7 @@ function AssistantMessage({ message, isStreaming, onTileClick }: { message: Chat
         <ThinkingTrace text={message.thinking} active={isStreaming && !message.content} />
       )}
       {message.searches?.map((s, i) => <SearchCard key={i} result={s} onTileClick={onTileClick} />)}
-      {message.tiles && message.tiles.length > 0 && <TileGallery tiles={message.tiles} loading={message.viewingTile} onTileClick={onTileClick} />}
+      {message.tiles && message.tiles.length > 0 && <TileGallery tiles={message.tiles} searches={message.searches} loading={message.viewingTile} onTileClick={onTileClick} />}
 
       {message.searching && (
         <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="mb-4 flex items-center gap-2.5 rounded-lg border border-[var(--chat-border)] bg-[var(--chat-card)] px-3.5 py-2.5">
@@ -623,7 +624,7 @@ const READING_VERBS = [
   "Scanning",
 ]
 
-function TileGallery({ tiles, loading, onTileClick }: { tiles: TileView[]; loading?: boolean; onTileClick: (hit: Hit, allHits: Hit[]) => void }) {
+function TileGallery({ tiles, searches, loading, onTileClick }: { tiles: TileView[]; searches?: SearchResult[]; loading?: boolean; onTileClick: (hit: Hit, allHits: Hit[]) => void }) {
   // Belt-and-braces: if a tile image 404s anyway, drop it from the gallery
   // instead of rendering a broken image.
   const [failed, setFailed] = React.useState<Set<string>>(new Set())
@@ -634,21 +635,7 @@ function TileGallery({ tiles, loading, onTileClick }: { tiles: TileView[]; loadi
   // but differs from answer to answer.
   const verb = READING_VERBS[(tiles[0]?.article_id ?? n) % READING_VERBS.length]
 
-  function tileToHit(t: TileView): Hit {
-    return {
-      score: 0,
-      article_id: t.article_id,
-      tile_index: t.tile_index,
-      chunk_index: t.chunk_index,
-      url: `https://en.wikipedia.org/?curid=${t.article_id}`,
-      tile_height: 0,
-      vector_id: t.article_id * 10000 + t.tile_index * 100 + t.chunk_index,
-      y_offset: 0,
-      path: "",
-    }
-  }
-
-  const hits = shown.map(tileToHit)
+  const hits = galleryHits(shown, searches)
 
   return (
     <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} className="mb-5">
