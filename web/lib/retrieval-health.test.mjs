@@ -1,6 +1,8 @@
 import test from "node:test"
 import assert from "node:assert/strict"
 
+import { createTools } from "./agent-tools.mjs"
+import { codexTool } from "./codex-backend.mjs"
 import {
   RETRIEVAL_OK,
   RETRIEVAL_BACKEND_DOWN,
@@ -13,7 +15,7 @@ import {
   backendDownInstruction,
 } from "./retrieval-health.mjs"
 
-test("2xx is a reached index", () => {
+test("2xx passes the status check", () => {
   assert.equal(classifyStatus(200), RETRIEVAL_OK)
   assert.equal(classifyStatus(204), RETRIEVAL_OK)
 })
@@ -54,6 +56,52 @@ test("a failure followed by a success is still grounded", () => {
   recordRetrieval(health, RETRIEVAL_OK)
   assert.equal(isUngrounded(health), false)
 })
+
+function mockSearch(t, ...replies) {
+  t.mock.method(globalThis, "fetch", async () => replies.shift())
+  const events = []
+  const health = createRetrievalHealth()
+  const [search] = createTools((event) => events.push(event), null, health, codexTool, "http://localhost")
+  return { search, health, events }
+}
+
+test("a complete hit grounds a search even without optional page ranges", async (t) => {
+  const hit = { url: "Taj_Mahal", score: 0.9, article_id: 1, tile_index: 0, chunk_index: 0 }
+  const { search, health, events } = mockSearch(t, Response.json({ results: [{ hits: [hit] }] }))
+  const result = await search.call({ query: "Taj Mahal" })
+  assert.equal(JSON.parse(result.content[0].text).results[0].title, "Taj Mahal")
+  assert.deepEqual(events, ["searching", "search_results"])
+  assert.equal(health.ok, 1)
+})
+
+for (const [failure, response] of [
+  ["an interrupted body", new Response(new ReadableStream({
+    pull(controller) { controller.error(new Error("connection reset")) },
+  }))],
+  ["truncated JSON", new Response('{"results":[')],
+  ["missing hits", Response.json({ results: [{}] })],
+  ["a malformed hit", Response.json({ results: [{ hits: [null] }] })],
+]) {
+  test(`a 200 with ${failure} cannot ground a search`, async (t) => {
+    const empty = Response.json({ results: [{ hits: [] }] })
+    const { search, health, events } = mockSearch(t, response, empty)
+
+    const failed = await search.call({ query: "Taj Mahal" })
+    assert.equal(failed.isError, true)
+    assert.match(failed.content[0].text, /Do NOT answer/)
+    assert.deepEqual(events, ["searching", "search_unavailable"])
+    assert.equal(health.ok, 0)
+    assert.equal(health.backendDown, 1)
+    assert.equal(isUngrounded(health), true)
+
+    // A later, complete response with no hits still grounds this turn.
+    const retry = await search.call({ query: "Agra" })
+    assert.equal(JSON.parse(retry.content[0].text).count, 0)
+    assert.equal(events.at(-1), "search_results")
+    assert.equal(health.ok, 1)
+    assert.equal(isUngrounded(health), false)
+  })
+}
 
 test("a malformed call alone does not mark the turn ungrounded", () => {
   const health = createRetrievalHealth()

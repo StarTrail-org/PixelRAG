@@ -30,6 +30,23 @@ export function classifyStatus(status) {
   return RETRIEVAL_BAD_REQUEST
 }
 
+// Fetch resolves when the headers arrive. The body can still fail, and only
+// an explicit hits array (including []) answers the tool's single query.
+export async function readSearchHits(response) {
+  const data = await response.json().catch(() => null)
+  const hits = data?.results?.[0]?.hits
+  if (!Array.isArray(data?.results) || !Array.isArray(hits)) return null
+  const usable = hits.every((hit) =>
+    typeof hit?.url === "string" &&
+    Number.isFinite(hit.score) &&
+    Number.isInteger(hit.article_id) &&
+    Number.isInteger(hit.tile_index) &&
+    Number.isInteger(hit.chunk_index) &&
+    (hit.article_pages == null || typeof hit.article_pages === "string")
+  )
+  return usable ? hits : null
+}
+
 // A throw from fetch is a connection refused, DNS failure, or the abort signal
 // firing — the index was never reached in any of those cases.
 export function classifyThrow() {
