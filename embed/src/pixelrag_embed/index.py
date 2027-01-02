@@ -169,64 +169,11 @@ def _merge_all_shards(shard_files):
         }
 
 
-def build_ivf(
-    embeddings_dir: str,
-    output_dir: str,
-    nlist: int = 4096,
-    nprobe: int = 128,
-    train_sample: int = 500_000,
-    metric: str = "ip",
-    gpu_id: int = -1,
-    pq_m: int = 0,
-    pq_nbits: int = 8,
-):
-    """Build a FAISS IVF index — IVFFlat by default, IVFPQ when pq_m > 0.
-
-    Args:
-        nlist: number of IVF clusters (default 4096, good for ~30M vectors)
-        nprobe: default search nprobe stored in the index
-        train_sample: number of vectors to sample for K-means training
-        metric: 'ip' (inner product / cosine for L2-normalized vectors) or 'l2'
-        gpu_id: GPU to use for training (-1 = CPU only)
-        pq_m: PQ sub-quantizers. 0 keeps the uncompressed IVFFlat index; >0 builds
-            an IVFPQ index that stores pq_m bytes/vector (at nbits=8) instead of
-            dim*4 — ~128x smaller for dim=2048, pq_m=64. Must divide dim evenly.
-        pq_nbits: bits per PQ sub-quantizer (4 or 8), only used when pq_m > 0.
-    """
+def _train_ivf(embeddings, nlist, train_sample, metric, gpu_id, pq_m, pq_nbits):
     import faiss
 
-    # Use all cores for FAISS CPU operations
-    faiss.omp_set_num_threads(os.cpu_count())
-
-    os.makedirs(output_dir, exist_ok=True)
-
-    shard_files = _load_shards(embeddings_dir)
-
-    print("\nMerging and deduplicating shards...")
-    merged = _merge_all_shards(shard_files)
-    embeddings = merged["embeddings"]
-    dim = merged["dim"]
-    n = embeddings.shape[0]
-    print(f"Final: {n:,} × {dim}")
-
-    # Save metadata
-    metadata_path = os.path.join(output_dir, "metadata.npz")
-    print(f"Saving metadata to {metadata_path}...")
-    np.savez(
-        metadata_path,
-        article_ids=merged["article_ids"],
-        tile_indices=merged["tile_indices"],
-        chunk_indices=merged["chunk_indices"],
-        y_offsets=merged["y_offsets"],
-        tile_heights=merged["tile_heights"],
-    )
-
-    # Build IVF index
+    n, dim = embeddings.shape
     metric_type = faiss.METRIC_INNER_PRODUCT if metric == "ip" else faiss.METRIC_L2
-
-    # Auto-adjust nlist when dataset is smaller than configured nlist
-    if n < nlist:
-        nlist = max(1, n)
 
     # Train on a sample
     actual_train = min(train_sample, n)
@@ -266,6 +213,77 @@ def build_ivf(
         t0 = time.time()
         index.train(train_data)
         print(f"CPU training done in {time.time() - t0:.1f}s")
+    return index
+
+
+def build_ivf(
+    embeddings_dir: str,
+    output_dir: str,
+    nlist: int = 4096,
+    nprobe: int = 128,
+    train_sample: int = 500_000,
+    metric: str = "ip",
+    gpu_id: int = -1,
+    pq_m: int = 0,
+    pq_nbits: int = 8,
+    flat: bool = False,
+):
+    """Build a FAISS index, using IVFFlat by default.
+
+    Args:
+        flat: build an exact flat index without clustering or compression.
+        nlist: number of IVF clusters (default 4096, good for ~30M vectors)
+        nprobe: default search nprobe stored in the index
+        train_sample: number of vectors to sample for K-means training
+        metric: 'ip' (inner product / cosine for L2-normalized vectors) or 'l2'
+        gpu_id: GPU to use for training (-1 = CPU only)
+        pq_m: PQ sub-quantizers. 0 keeps the uncompressed IVFFlat index; >0 builds
+            an IVFPQ index that stores pq_m bytes/vector (at nbits=8) instead of
+            dim*4 — ~128x smaller for dim=2048, pq_m=64. Must divide dim evenly.
+        pq_nbits: bits per PQ sub-quantizer (4 or 8), only used when pq_m > 0.
+    """
+    import faiss
+
+    if flat and pq_m:
+        raise ValueError("--flat cannot be combined with --pq-m")
+
+    # Use all cores for FAISS CPU operations
+    faiss.omp_set_num_threads(os.cpu_count())
+
+    os.makedirs(output_dir, exist_ok=True)
+
+    shard_files = _load_shards(embeddings_dir)
+
+    print("\nMerging and deduplicating shards...")
+    merged = _merge_all_shards(shard_files)
+    embeddings = merged["embeddings"]
+    dim = merged["dim"]
+    n = embeddings.shape[0]
+    print(f"Final: {n:,} × {dim}")
+
+    # Save metadata
+    metadata_path = os.path.join(output_dir, "metadata.npz")
+    print(f"Saving metadata to {metadata_path}...")
+    np.savez(
+        metadata_path,
+        article_ids=merged["article_ids"],
+        tile_indices=merged["tile_indices"],
+        chunk_indices=merged["chunk_indices"],
+        y_offsets=merged["y_offsets"],
+        tile_heights=merged["tile_heights"],
+    )
+
+    if flat:
+        index = faiss.IndexFlatIP(dim) if metric == "ip" else faiss.IndexFlatL2(dim)
+        nlist = nprobe = 0
+        index_type = "flat"
+    else:
+        nlist = min(nlist, max(1, n))
+        index = _train_ivf(
+            embeddings, nlist, train_sample, metric, gpu_id, pq_m, pq_nbits
+        )
+        index.nprobe = nprobe
+        index_type = "ivfpq" if pq_m > 0 else "ivfflat"
 
     # Add all vectors (CPU — GPU VRAM can't hold 30M × 2048)
     print(f"Adding {n:,} vectors...")
@@ -282,9 +300,6 @@ def build_ivf(
         )
     print(f"Add done in {time.time() - t0:.1f}s")
 
-    # Set default nprobe
-    index.nprobe = nprobe
-
     # Save
     index_path = os.path.join(output_dir, "index.faiss")
     print(f"Saving index to {index_path}...")
@@ -298,7 +313,7 @@ def build_ivf(
         "nlist": nlist,
         "nprobe": nprobe,
         "metric": metric,
-        "index_type": "ivfpq" if pq_m > 0 else "ivfflat",
+        "index_type": index_type,
         "pq_m": pq_m,
         "pq_nbits": pq_nbits if pq_m > 0 else None,
         "index_file": index_path,
@@ -422,7 +437,7 @@ def build_qdrant(
 
 
 def test_search(index_dir: str, nprobe: int = 128, k: int = 10):
-    """Test search on a built IVF index."""
+    """Test search on a built FAISS index."""
     import faiss
 
     index_path = os.path.join(index_dir, "index.faiss")
@@ -433,8 +448,9 @@ def test_search(index_dir: str, nprobe: int = 128, k: int = 10):
     index = faiss.read_index(index_path)
     print(f"Loaded in {time.time() - t0:.1f}s: {index.ntotal:,} vectors")
 
-    index.nprobe = nprobe
-    print(f"nprobe={nprobe}")
+    if hasattr(index, "nprobe"):
+        index.nprobe = nprobe
+        print(f"nprobe={nprobe}")
 
     # Load metadata
     meta = np.load(metadata_path)
@@ -452,6 +468,8 @@ def test_search(index_dir: str, nprobe: int = 128, k: int = 10):
     print(f"\nTop-{k} results ({dt * 1000:.1f}ms):")
     for i in range(k):
         idx = indices[0, i]
+        if idx < 0:
+            break
         dist = distances[0, i]
         aid = article_ids[idx]
         print(f"  {i + 1}. row={idx}, dist={dist:.6f}, article_id={aid}")
@@ -465,6 +483,11 @@ def main():
 
     # build
     p_build = sub.add_parser("build", help="Build a vector index")
+    p_build.add_argument(
+        "--flat",
+        action="store_true",
+        help="Use exact FAISS search without IVF training for small collections",
+    )
     p_build.add_argument("--embeddings-dir", default="./data/embeddings")
     p_build.add_argument("--output-dir", default="./output/search_index")
     p_build.add_argument(
@@ -550,6 +573,8 @@ def main():
     args = parser.parse_args()
 
     if args.command == "build":
+        if args.flat and args.backend != "faiss":
+            parser.error("--flat requires --backend faiss")
         if args.backend == "qdrant":
             client_config = None
             if args.qdrant_client_config:
@@ -582,6 +607,7 @@ def main():
                 gpu_id=args.gpu_id,
                 pq_m=args.pq_m,
                 pq_nbits=args.pq_nbits,
+                flat=args.flat,
             )
     elif args.command == "test":
         test_search(args.index_dir, nprobe=args.nprobe, k=args.k)
